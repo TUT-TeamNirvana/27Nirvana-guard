@@ -245,6 +245,8 @@ HAL_StatusTypeDef LingzuSendTarget(Motor_s *p_motor, float kp, float kd)
 #define FEEDBACK_TIMEOUT_MS 100U
 #define HANDSHAKE_PERIOD_MS 30U
 #define STARTUP_RETRY_MS 1000U
+#define FAULT_CLEAR_PERIOD_MS STARTUP_RETRY_MS
+#define FAULT_CLEAR_MAX_ATTEMPTS 3U
 #define NEUTRAL_HOLD_MS 300U
 #define STICK_DEADBAND 30
 #define HOME_MAX_SPEED_RAD_S DOUBLE_YAW_PITCH_RC_MAX_RATE
@@ -263,6 +265,16 @@ typedef enum {
     WAIT_NEUTRAL, WAIT_ARM, SEND_STOP, WRITE_MODE, ENABLE_MOTOR,
     ENABLE_REPORT, WAIT_RUNNING, RUNNING, LOCKED
 } PitchState;
+typedef enum {
+    PITCH_TRIP_NONE = 0,
+    PITCH_TRIP_MOTOR_FAULT,
+    PITCH_TRIP_BUS_OFF,
+    PITCH_TRIP_FEEDBACK_OR_STOP,
+    PITCH_TRIP_HANDSHAKE_FAIL,
+    PITCH_TRIP_CONTROL_GAP,
+    PITCH_TRIP_TX_FAIL,
+    PITCH_TRIP_TX_BUSY
+} PitchTripCode_e;
 typedef struct {
     uint32_t feedback_count, last_feedback;
     uint16_t angle_raw, velocity_raw;
@@ -283,10 +295,17 @@ static bool pitch_position_seen, board_link_online;
 static bool pitch_observe_only;
 static bool startup_retry_pending, neutral_timing, home_settling, home_reached;
 static uint32_t startup_retry_since, neutral_since, last_stop, last_status;
+static uint32_t locked_since, last_fault_clear;
 static uint32_t last_handshake, enable_sent_at, previous_feedback, last_control;
 static uint32_t last_motion_queued;
 static uint32_t home_started_at, home_settled_at;
-static uint8_t configuration_attempts;
+static uint8_t configuration_attempts, fault_clear_attempts;
+/* 掉线/故障黑匣子锁存：清错恢复或正常重使能后不清空，便于定位历史掉线原因。 */
+static uint8_t last_fault_code;
+static uint32_t fault_trip_count, rearm_trip_count;
+static PitchTripCode_e last_trip_code;
+static int32_t last_fault_pos_mrad;
+static uint32_t last_fault_ms, last_fault_esr;
 
 void LingzuPitchSetLinkOnline(bool online) { board_link_online = online; }
 bool LingzuPitchOnline(void)
@@ -355,6 +374,23 @@ float LingzuPitchJointPosition(void)
 {
     return pitch_position_seen ? motor.direction * RelativeToZero(pitch_position) : 0.0f;
 }
+#ifdef RM_RTT_USE_SEGGER
+#include "rm_rtt_link.h"
+bool StudioReadPitch(rm_rtt_motor_sample_t *sample, rm_rtt_angle_t *angle)
+{
+    sample->online = LingzuPitchOnline();
+    sample->fault_code = replies.faults;
+    sample->theta_rad = LingzuPitchJointPosition();
+    sample->omega_rad_s = sample->online ? motor.direction *
+        DecodeCenteredFeedback(replies.velocity_raw, LINGZU_FEEDBACK_SPEED_LIMIT) : 0.0f;
+    angle->source = RM_ANGLE_INACTIVE;
+    if (!LingzuPitchMitReady() || pitch_observe_only) return false;
+    if (pitch_imu_track) return true;
+    *angle = (rm_rtt_angle_t){RM_ANGLE_JOINT, pitch_joint_target, sample->theta_rad};
+    return false;
+}
+#endif
+
 void LingzuPitchSetJointTarget(float target_rad)
 {
     if (!isfinite(target_rad)) return;
@@ -396,11 +432,29 @@ static HAL_StatusTypeDef ZeroOutput(void)
     return LingzuControl(&motor, 0.0f, pitch_position_seen ? pitch_position : 0.0f,
                         0.0f, 0.0f, 0.0f);
 }
+static void RecordPitchTrip(uint32_t now, PitchTripCode_e trip,
+                            uint8_t faults, bool is_fault_trip)
+{
+    last_trip_code = trip;
+    last_fault_ms = now;
+    last_fault_esr = get_hcan(&motor)->Instance->ESR;
+    if (pitch_position_seen) {
+        last_fault_pos_mrad = (int32_t)(LingzuPitchJointPosition() * 1000.0f);
+    }
+    if (faults != 0U) last_fault_code = faults;
+    if (is_fault_trip) fault_trip_count++;
+    else rearm_trip_count++;
+}
 static void Stop(uint32_t now, const char *fault)
 {
     (void)ZeroOutput();
     (void)LingzuStop(&motor, false);
     state = fault == NULL ? WAIT_NEUTRAL : LOCKED;
+    if (fault != NULL) {
+        locked_since = now;
+        last_fault_clear = now;
+        fault_clear_attempts = 0U;
+    }
     neutral_timing = home_settling = home_reached = false;
     pitch_imu_track = false;
     pitch_imu_err = pitch_rate_cmd = pitch_torque_ff = 0.0f;
@@ -409,8 +463,9 @@ static void Stop(uint32_t now, const char *fault)
     if (fault != NULL) LOGERROR("EL05 locked: %s", fault);
     else LOGINFO("EL05 disarmed");
 }
-static void StopUntilRearmed(uint32_t now, const char *reason)
+static void StopUntilRearmed(uint32_t now, PitchTripCode_e trip, const char *reason)
 {
+    RecordPitchTrip(now, trip, 0U, false);
     Stop(now, NULL);
     startup_retry_pending = true;
     startup_retry_since = now;
@@ -424,7 +479,7 @@ static void BeginArming(uint32_t now)
     failed_status = HAL_OK;
     state = SEND_STOP;
     last_handshake = now - HANDSHAKE_PERIOD_MS;
-    LOGINFO("EL05 motion startup CAN%u id=%u: clear fault -> mode 0 -> enable -> report",
+    LOGINFO("EL05 motion startup CAN%u id=%u: clear fault -> mode 0 -> enable -> report off",
             (unsigned)motor.can, (unsigned)motor.id);
 }
 static void ConfigureMotor(const PitchReply *reply, uint32_t now)
@@ -440,7 +495,8 @@ static void ConfigureMotor(const PitchReply *reply, uint32_t now)
             enable_sent_at = now;
             status = LingzuEnable(&motor);
             break;
-        case ENABLE_REPORT: status = LingzuSetActiveReport(&motor, true); break;
+        /* 关闭冗余的 Type-24 主动上报，降低 CAN1 总线负载（500Hz Type-1/2 问答反馈仍保持）。 */
+        case ENABLE_REPORT: status = LingzuSetActiveReport(&motor, false); break;
         default: return;
     }
     if (status == HAL_OK) {
@@ -453,9 +509,11 @@ static void ConfigureMotor(const PitchReply *reply, uint32_t now)
             (unsigned)state, (unsigned)status, (unsigned)motor.can,
             (unsigned)motor.id, (unsigned long)get_hcan(&motor)->Instance->ESR);
         if (status == HAL_BUSY || status == HAL_TIMEOUT)
-            StopUntilRearmed(now, "handshake send failed");
-        else
+            StopUntilRearmed(now, PITCH_TRIP_HANDSHAKE_FAIL, "handshake send failed");
+        else {
+            RecordPitchTrip(now, PITCH_TRIP_HANDSHAKE_FAIL, 0U, true);
             Stop(now, "handshake send failed");
+        }
     }
 }
 static void RunMotor(const PitchReply *reply, uint32_t now)
@@ -463,7 +521,7 @@ static void RunMotor(const PitchReply *reply, uint32_t now)
     const uint32_t elapsed = now - last_control;
     last_control = now;
     if (elapsed > DOUBLE_YAW_CONTROL_MAX_GAP_MS) {
-        StopUntilRearmed(now, "control cycle timed out");
+        StopUntilRearmed(now, PITCH_TRIP_CONTROL_GAP, "control cycle timed out");
         return;
     }
     const float joint_position = motor.direction * RelativeToZero(pitch_position);
@@ -555,9 +613,11 @@ static void RunMotor(const PitchReply *reply, uint32_t now)
         motor.set.pos = next;
         motor.set.vel = target_velocity;
         last_motion_queued = now;
-    } else if (status != HAL_BUSY) Stop(now, "motion command failed");
-    else if ((uint32_t)(now - last_motion_queued) >= DOUBLE_YAW_CONTROL_MAX_GAP_MS)
-        StopUntilRearmed(now, "motion command interrupted");
+    } else if (status != HAL_BUSY) {
+        RecordPitchTrip(now, PITCH_TRIP_TX_FAIL, 0U, true);
+        Stop(now, "motion command failed");
+    } else if ((uint32_t)(now - last_motion_queued) >= DOUBLE_YAW_CONTROL_MAX_GAP_MS)
+        StopUntilRearmed(now, PITCH_TRIP_TX_BUSY, "motion command interrupted");
 }
 void LingzuPitchStep(bool online, bool control_allowed, int16_t stick)
 {
@@ -579,23 +639,35 @@ void LingzuPitchStep(bool online, bool control_allowed, int16_t stick)
     }
     if ((uint32_t)(now - last_status) >= 500U) {
         last_status = now;
-        LOGINFO("[pitch] motion=1 peer=%u rc=%u control=%u online=%u rx=%lu state=%u fault=0x%x phase=%u failed=%u/%u zero_rel=%d pos=%d mrad",
+        LOGINFO("[pitch] motion=1 peer=%u rc=%u control=%u online=%u rx=%lu state=%u fault=0x%x phase=%u failed=%u/%u zero_rel=%d pos=%d mrad trip=%u lf=0x%x fc=%lu rc2=%lu lpos=%d lesr=0x%lx",
             (unsigned)board_link_online, (unsigned)online, (unsigned)control_allowed,
             (unsigned)fresh, (unsigned long)reply.feedback_count, (unsigned)reply.motor_state,
             (unsigned)reply.faults, (unsigned)state, (unsigned)failed_phase, (unsigned)failed_status,
             fresh ? (int)(LingzuPitchJointPosition() * 1000.0f) : 0,
-            fresh ? (int)(pitch_position * 1000.0f) : 0);
+            fresh ? (int)(pitch_position * 1000.0f) : 0,
+            (unsigned)last_trip_code, (unsigned)last_fault_code,
+            (unsigned long)fault_trip_count, (unsigned long)rearm_trip_count,
+            (int)last_fault_pos_mrad, (unsigned long)last_fault_esr);
     }
     if (state <= WAIT_ARM || state == LOCKED) {
-        if ((uint32_t)(now - last_stop) >= STOP_PERIOD_MS) {
+        /* 带故障且允许控制时，按 1s 间隔最多发送 3 次 clear_fault=1；
+         * 真硬件故障超过上限后保持静默停机保活，防止无限重连。 */
+        if (enabled && board_link_online && !bus_off && fresh && reply.faults != 0U &&
+            fault_clear_attempts < FAULT_CLEAR_MAX_ATTEMPTS &&
+            (uint32_t)(now - last_fault_clear) >= FAULT_CLEAR_PERIOD_MS) {
+            last_fault_clear = now;
+            last_stop = now;
+            fault_clear_attempts++;
+            (void)LingzuStop(&motor, true);
+        } else if ((uint32_t)(now - last_stop) >= STOP_PERIOD_MS) {
             last_stop = now;
             (void)LingzuStop(&motor, false);
         }
         if (state == LOCKED) {
-            /* 故障位/总线关断仍保持硬锁；其余 LOCKED（如历史回零超时）允许中位解锁重试。 */
+            /* 使用独立的 locked_since 计时，避免被 40ms 停机保活刷新的 last_stop 造成永久死锁。 */
             if (enabled && board_link_online && neutral && !bus_off &&
                 !(fresh && reply.faults) &&
-                (uint32_t)(now - last_stop) >= STARTUP_RETRY_MS) {
+                (uint32_t)(now - locked_since) >= STARTUP_RETRY_MS) {
                 if (!neutral_timing) {
                     neutral_timing = true;
                     neutral_since = now;
@@ -623,6 +695,9 @@ void LingzuPitchStep(bool online, bool control_allowed, int16_t stick)
         return;
     }
     if (bus_off || (fresh && reply.faults)) {
+        RecordPitchTrip(now,
+            bus_off ? PITCH_TRIP_BUS_OFF : PITCH_TRIP_MOTOR_FAULT,
+            fresh ? reply.faults : 0U, true);
         Stop(now, bus_off ? "CAN bus off" : "motor fault");
         return;
     }
@@ -644,6 +719,7 @@ void LingzuPitchStep(bool online, bool control_allowed, int16_t stick)
         (void)ZeroOutput();
         if (fresh && reply.feedback_count != previous_feedback && reply.motor_state == RUN_MODE) {
             state = RUNNING;
+            fault_clear_attempts = 0U;
             motor.set.pos = pitch_position;
             last_control = last_motion_queued = home_started_at = now;
             home_settling = home_reached = false;
@@ -651,11 +727,11 @@ void LingzuPitchStep(bool online, bool control_allowed, int16_t stick)
         } else if ((uint32_t)(now - enable_sent_at) >= FEEDBACK_TIMEOUT_MS + HANDSHAKE_PERIOD_MS) {
             failed_phase = WAIT_RUNNING;
             failed_status = HAL_TIMEOUT;
-            StopUntilRearmed(now, "enable feedback not confirmed");
+            StopUntilRearmed(now, PITCH_TRIP_HANDSHAKE_FAIL, "enable feedback not confirmed");
         }
     } else if ((PITCH_OFFLINE_PROTECTION_ENABLE && !fresh) ||
                reply.motor_state != RUN_MODE) {
-        StopUntilRearmed(now, "running feedback lost or drive stopped");
+        StopUntilRearmed(now, PITCH_TRIP_FEEDBACK_OR_STOP, "running feedback lost or drive stopped");
     } else {
         RunMotor(&reply, now);
     }
@@ -678,6 +754,16 @@ void LingzuPitchInit(void)
     pitch_position_seen = home_settling = home_reached = board_link_online = false;
     pitch_position = 0.0f;
     configuration_attempts = 0U;
+    fault_clear_attempts = 0U;
+    last_fault_code = 0U;
+    fault_trip_count = 0U;
+    rearm_trip_count = 0U;
+    last_trip_code = PITCH_TRIP_NONE;
+    last_fault_pos_mrad = 0;
+    last_fault_ms = 0U;
+    last_fault_esr = 0U;
+    locked_since = HAL_GetTick();
+    last_fault_clear = HAL_GetTick() - FAULT_CLEAR_PERIOD_MS;
     last_stop = HAL_GetTick() - STOP_PERIOD_MS;
     last_status = HAL_GetTick();
 }

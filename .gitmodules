@@ -1,0 +1,3 @@
+[submodule "tools/rm-wireless-rtt-studio"]
+	path = tools/rm-wireless-rtt-studio
+	url = https://github.com/TUT-TeamNirvana/rm-wireless-rtt-studio.git

@@ -24,11 +24,16 @@ static void EncodeNav(uint8_t out[PC_NAV_BYTES], uint16_t seq, float vx, float v
     out[16]=enabled; append_CRC16_check_sum(out,PC_NAV_BYTES);
 }
 
-static const uint8_t aim_frame[SP_VISION_RX_BYTES] = {
-    0x53,0x50,0x01,0xcd,0xcc,0xcc,0x3d,0xcd,0xcc,0x4c,0x3e,0x9a,0x99,
-    0x99,0x3e,0xcd,0xcc,0x4c,0xbd,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xb1,0x79,
-};
+static void EncodeAimFrame(uint8_t out[SP_VISION_RX_BYTES])
+{
+    memset(out, 0, SP_VISION_RX_BYTES);
+    out[0] = 'S'; out[1] = 'P'; out[2] = SP_VISION_AIM;
+    WriteFloat(out + 3U, 0.10f);
+    WriteFloat(out + 7U, 0.20f);
+    WriteFloat(out + 11U, 0.30f);
+    WriteFloat(out + 15U, -0.05f);
+    append_CRC16_check_sum(out, SP_VISION_RX_BYTES);
+}
 
 typedef enum { D_IDLE=0, D_SP, D_NAV, D_TARGET } DemuxKind;
 static DemuxKind kind;
@@ -80,6 +85,8 @@ int main(void)
     PcParserInit(&nav);
     DemuxReset();
 
+    uint8_t aim_frame[SP_VISION_RX_BYTES];
+    EncodeAimFrame(aim_frame);
     uint8_t nav_frame[PC_NAV_BYTES];
     EncodeNav(nav_frame, 1U, 1.5f, -0.25f, 0.4f, 1U);
 

@@ -137,7 +137,7 @@
 #define KI_CHASSIS_BODY_VEL CHASSIS_PID_KI(0.002f)  // 每10ms更新一次积分，换算成每秒
 #define MAX_IOUT_CHASSIS_BODY_VEL (0.15f)           // m/s
 #define MAX_OUT_CHASSIS_BODY_VEL (0.30f)            // 每轴修正m/s
-#define CHASSIS_BODY_MAX_SPEED (2.4f)               // 修正后合速度上限，独立于2.0m/s遥控目标
+#define CHASSIS_BODY_MAX_SPEED (4.0f)               // 拉高合速度上限，完全交由下板功率环+超电压制
 #define CHASSIS_BODY_VEL_PERIOD_MS 10U
 #define CHASSIS_BODY_VEL_SETPOINT_DEADZONE (0.02f)
 /* 整车旋转角速度外环：IMU Z反馈，10ms PI，输出追加到原Wz给定。
@@ -160,9 +160,10 @@
 #define CHASSIS_SPIN_WZ_MAX (7.5398224f)      /* 1.2 转/秒 */
 #define CHASSIS_SPIN_WZ_AMPLITUDE (2.5132741f)
 #define CHASSIS_SPIN_PERIOD_S (3.0f)
-#define CHASSIS_SPIN_SLEW_RATE (3.6f)
-#define CHASSIS_SPIN_WZ (8.0f) /* 赛场主流全向轮哨兵恒速小陀螺：8.0 rad/s ≈ 1.27 转/秒 ≈ 76.4 rpm */
-#define CHASSIS_SPIN_MAX_SPEED (1.5f)  // 小陀螺车体系平移目标合速度，m/s
+#define CHASSIS_SPIN_SLEW_RATE (10.0f) /* 0->14 rad/s 约 1.4 s 起满速，起步干脆吃满超电爆发 */
+#define CHASSIS_SPIN_TRANSLATION_LEAD_S (0.030f) /* 小陀螺平移坐标变换相位超前补偿(s)，抵消偏左漂移 */
+#define CHASSIS_SPIN_WZ (14.0f) /* 拉高恒速小陀螺目标(14.0 rad/s)，完全交由下板功率环+超电动态吃满 */
+#define CHASSIS_SPIN_MAX_SPEED (2.8f)  // 小陀螺车体系平移目标合速度，m/s
 #define CHASSIS_SPIN_COMMAND_MAX (CHASSIS_SPIN_WZ_MAX + MAX_OUT_CHASSIS_YAW_RATE)
 #define CHASSIS_SPIN_EXIT_RATE (0.15f)  // 退出旋转后降至此角速度以内才捕获新航向
 #define CHASSIS_YAW_RATE_PERIOD_MS 10U
@@ -184,7 +185,7 @@
  * 左摇杆平移量由上板按小Yaw坐标系旋转到底盘坐标系后，通过CAN2下发。 */
 #define CHASSIS_RC_DEADLINE (30.0f)
 #define CHASSIS_RC_MAX_RANGE (660.0f)
-#define CHASSIS_RC_MAX_SPEED (2.0f)     // m/s，保留原轮径/减速比，需实测校核
+#define CHASSIS_RC_MAX_SPEED (3.5f)     // m/s，拉高目标完全交由下板功率环+超电压制
 #define CHASSIS_RC_MAX_VELOCITY (4.0f)  // rad/s，普通模式
 #define CHASSIS_IMU_YAW_SIGN 1          // IMU映射至底盘系：逆时针角速度为正，首测必须核对
 #define CHASSIS_CONTROL_PERIOD_MS 2U
@@ -243,17 +244,17 @@
 #define GIMBAL_DIRECT_PITCH_MODE (LINGZU_MODE_MOTION)
 
 // Raw EL05 encoder angle at the calibrated Pitch zero.
-#define GIMBAL_EL05_PITCH_ZERO_RAD (5.915f)
+#define GIMBAL_EL05_PITCH_ZERO_RAD (5.945f)
 
 //physical parameters ---------------------
-/* 2026-11-29 pitch_lim 手拨标定（zero=2.215）：
- *   硬限位 joint max=+0.512 / min=-0.619 rad（raw 2.727 / 1.596）
- * 软限位向内收 0.020 rad，避免 MIT 顶死过温。 */
-#define GIMBAL_UPPER_LIMIT_PITCH (0.492f)
-#define GIMBAL_LOWER_LIMIT_PITCH (-0.599f)
+/* 2026-12-22 实车手拨标定（zero=5.945）：
+ *   硬限位 raw 5.447 ~ 6.299 rad，IMU -0.348 ~ +0.408 rad
+ * 软限位向内留 ~0.03 rad 安全缓冲，确保编码器与 IMU 双链路均不顶死硬限位。 */
+#define GIMBAL_UPPER_LIMIT_PITCH (0.320f)
+#define GIMBAL_LOWER_LIMIT_PITCH (-0.380f)
 
 //电机角度中值设置
-#define GIMBAL_DIRECT_PITCH_MID (0.05505f)  //Pitch机械行程中点；安全范围约[-0.370, 0.480] rad
+#define GIMBAL_DIRECT_PITCH_MID (-0.030f)   //Pitch机械行程中点；安全范围[-0.380, 0.320] rad
 #define GIMBAL_DIRECT_YAW_MID (-1.0410f)    //云台初始化正对齐的时候使用的yaw轴正中心量
 
 //PID parameters ---------------------

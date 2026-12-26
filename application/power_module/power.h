@@ -16,16 +16,63 @@ extern "C" {
 #define POWER_M3508_CURRENT_COMMAND_MAX_DEFAULT  16384
 
 #ifndef POWER_ENERGY_CAP_SURVIVAL_RAW
-/* 0x051 cap_energy raw value: at/below this point no extra cap power is allowed. */
-#define POWER_ENERGY_CAP_SURVIVAL_RAW 100U
+/* 0x051 cap_energy raw value: at/below this point no extra cap power is allowed (~23.5%). */
+#define POWER_ENERGY_CAP_SURVIVAL_RAW 60U
 #endif
 #ifndef POWER_ENERGY_CAP_FULL_RAW
-/* High-energy target which leaves headroom for regenerative energy. */
+/* High-energy target which leaves headroom for regenerative energy (~90%). */
 #define POWER_ENERGY_CAP_FULL_RAW 230U
 #endif
 #ifndef POWER_ENERGY_MAX_CAP_DISCHARGE_W
 /* Maximum power added above the referee/base chassis power limit. */
 #define POWER_ENERGY_MAX_CAP_DISCHARGE_W 200.0f
+#endif
+#ifndef POWER_ENERGY_BUFFER_BOOST_MAX_W
+/* Extra power allowed from referee energy buffer when supercap is unavailable. */
+#define POWER_ENERGY_BUFFER_BOOST_MAX_W 40.0f
+#endif
+#ifndef POWER_ENERGY_BUFFER_HARD_GUARD_J
+/* Hard anti-HP-loss guard: below/at this buffer, clamp power <= base * guard_coeff. */
+#define POWER_ENERGY_BUFFER_HARD_GUARD_J 20.0f
+#endif
+#ifndef POWER_ENERGY_BUFFER_SOFT_GUARD_J
+/* Soft guard start: linearly taper extra power between HARD_GUARD and SOFT_GUARD. */
+#define POWER_ENERGY_BUFFER_SOFT_GUARD_J 40.0f
+#endif
+#ifndef POWER_ENERGY_BUFFER_GUARD_COEFF
+#define POWER_ENERGY_BUFFER_GUARD_COEFF 0.85f
+#endif
+
+/* 在线 RLS 辨识门控与物理夹紧参数。 */
+#ifndef POWER_RLS_INIT_DELTA
+#define POWER_RLS_INIT_DELTA 1.0e-5f
+#endif
+#ifndef POWER_RLS_LAMBDA
+#define POWER_RLS_LAMBDA 0.9999f
+#endif
+#ifndef POWER_RLS_K1_MIN
+#define POWER_RLS_K1_MIN 0.05f
+#endif
+#ifndef POWER_RLS_K1_MAX
+#define POWER_RLS_K1_MAX 0.80f
+#endif
+#ifndef POWER_RLS_K2_MIN
+#define POWER_RLS_K2_MIN 0.30f
+#endif
+#ifndef POWER_RLS_K2_MAX
+#define POWER_RLS_K2_MAX 3.00f
+#endif
+#ifndef POWER_RLS_MIN_MEASURED_POWER_W
+#define POWER_RLS_MIN_MEASURED_POWER_W 15.0f
+#endif
+#ifndef POWER_RLS_MAX_POWER_STEP_W
+#define POWER_RLS_MAX_POWER_STEP_W 15.0f
+#endif
+#ifndef POWER_RLS_MIN_LOSS_W
+#define POWER_RLS_MIN_LOSS_W 0.0f
+#endif
+#ifndef POWER_RLS_MAX_LOSS_W
+#define POWER_RLS_MAX_LOSS_W 150.0f
 #endif
 
 typedef struct
@@ -97,6 +144,9 @@ typedef struct
     uint8_t referee_feedback_valid;
     uint8_t using_cap_energy;
     uint8_t boost_enabled;
+    float rls_k1;
+    float rls_k2;
+    uint32_t rls_update_count;
 } PowerEnergyStatus;
 
 typedef float (*PowerPidCalculateFn)(
@@ -128,6 +178,22 @@ typedef struct
 void PowerRlsInit(PowerRls *rls, float delta, float lambda, float k1, float k2);
 void PowerRlsReset(PowerRls *rls, float delta, float k1, float k2);
 void PowerRlsUpdate(PowerRls *rls, const float sample[2], float measured_loss_w);
+uint8_t PowerRlsTryUpdate(
+    PowerRls *rls,
+    PowerControllerConfig *config,
+    const int16_t feedback_current[POWER_MOTOR_COUNT],
+    const float feedback_rpm[POWER_MOTOR_COUNT],
+    float measured_power_w,
+    uint8_t has_previous_power,
+    float previous_measured_power_w,
+    uint8_t feedback_valid);
+
+/* Anti-HP-loss referee energy buffer guard (applies with or without supercap). */
+float PowerEnergyApplyBufferGuard(
+    float requested_limit_w,
+    float base_power_w,
+    uint16_t energy_buffer_j,
+    uint8_t referee_valid);
 
 /* Project adapter. Called after ChassisConsole() and before ChassisSendCmd(). */
 void ChassisPowerLimit(void);

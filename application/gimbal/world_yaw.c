@@ -23,13 +23,6 @@ static float heading(const float q[4])
     return atan2f(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] * q[2] + q[3] * q[3]));
 }
 
-/* QDU Gimbal::JFeedforward — J * d(target_omega)/dt */
-static float j_feedforward(float target_omega, float last_omega, float dt, float j_yaw)
-{
-    if (!(dt > 0.0f) || !isfinite(j_yaw)) return 0.0f;
-    return j_yaw * (target_omega - last_omega) / dt;
-}
-
 bool WorldYawObserve(const float q[4], const float gyro[3],
                      float pitch_joint, float small_joint, WorldYawPose *out)
 {
@@ -225,10 +218,10 @@ void WorldYawStep(WorldYawState *s, const WorldYawConfig *c, const WorldYawInput
 
     o->world_rate_target = target;
     o->relative_rate_reference = relative;
-    /* QDU: ff = J*d(omega)/dt + J*target_ddot ; damping = yaw_k * motor_omega */
+    /* 惯性前馈仅保留平滑加速度参考 c->j_yaw * accel_reference，去掉对闭环 target 的裸微分；
+     * damping = yaw_k * motor_omega */
     o->inertia_ff = clamp(
-        c->j_yaw * o->accel_reference +
-            j_feedforward(target, s->last_rate_target, in->dt, c->j_yaw),
+        c->j_yaw * o->accel_reference,
         -WORLD_YAW_INERTIA_FF_MAX, WORLD_YAW_INERTIA_FF_MAX);
     o->damping_ff = c->yaw_k * in->joint_rate;
     const float ff = o->inertia_ff + o->damping_ff;

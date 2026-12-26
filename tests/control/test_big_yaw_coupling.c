@@ -141,25 +141,19 @@ static void TestSoftDeadbandAndNoReverseBrake(void)
     const float dt = 0.01f;
 
     /* 死区内（<=2°）：输出严格为 0，绝不发反向速度急刹 */
-    float v = BigYawStepControl(&st, 0.5f * BIG_YAW_SOFT_DEADBAND_RAD, 0.0f, 0.0f, dt, true, &dbg);
+    float v = BigYawStepControl(&st, 0.5f * BIG_YAW_SOFT_DEADBAND_RAD, 0.0f, 0.0f, dt, &dbg);
     assert(v == 0.0f && dbg.follow_hold && dbg.d_term_rad_s == 0.0f);
 
     /* 刚越过死区 0.001 rad：输出连续从极小值起步，无边界阶跃 */
-    v = BigYawStepControl(&st, BIG_YAW_SOFT_DEADBAND_RAD + 0.001f, 0.0f, 0.0f, dt, true, &dbg);
+    v = BigYawStepControl(&st, BIG_YAW_SOFT_DEADBAND_RAD + 0.001f, 0.0f, 0.0f, dt, &dbg);
     assert(v > 0.0f && v < 0.005f && !dbg.follow_hold);
 
     /* 正在正转时重新落入死区：只按斜坡减速归 0，绝不反号急刹 */
     st.last_rate_cmd_rad_s = 1.0f;
     for (int i = 0; i < 20; ++i) {
-        v = BigYawStepControl(&st, 0.2f * BIG_YAW_SOFT_DEADBAND_RAD, 0.0f, 0.0f, dt, true, &dbg);
+        v = BigYawStepControl(&st, 0.2f * BIG_YAW_SOFT_DEADBAND_RAD, 0.0f, 0.0f, dt, &dbg);
         assert(v >= 0.0f);
     }
-    /* Mode 3 搜索模式（use_deadband=false）：不吃 2° 死区且采用更高搜索增益 BIG_YAW_SEARCH_KP */
-    BigYawControllerState_t search_st = {0};
-    GimbalYawDoubleDebug_t search_dbg = {0};
-    float vs = BigYawStepControl(&search_st, 0.02f, 0.0f, 0.0f, dt, false, &search_dbg);
-    assert(!search_dbg.follow_hold && fabsf(search_dbg.p_term_rad_s - BIG_YAW_SEARCH_KP * 0.02f) < 1e-5f);
-    assert(vs > 0.0f);
 }
 
 static void TestAccelSlewAndNanGuard(void)
@@ -171,7 +165,7 @@ static void TestAccelSlewAndNanGuard(void)
 
     /* 满误差 + 满杆前馈：每拍加速度不超过 BIG_YAW_ACCEL_MAX_RAD_S2 */
     for (int i = 0; i < 80; ++i) {
-        float v = BigYawStepControl(&st, 1.0f, 6.5f, 0.0f, dt, true, &dbg);
+        float v = BigYawStepControl(&st, 1.0f, 6.5f, 0.0f, dt, &dbg);
         assert(fabsf(v - prev) <= BIG_YAW_ACCEL_MAX_RAD_S2 * dt + 1e-4f);
         assert(fabsf(v) <= BIG_YAW_SPEED_MAX_RAD_S + 1e-4f);
         prev = v;
@@ -180,16 +174,16 @@ static void TestAccelSlewAndNanGuard(void)
 
     /* 松杆瞬间前馈断崖跌 0：受非对称减速限幅保护（DECEL >= ACCEL），且最终平滑回到 0 */
     for (int i = 0; i < 100; ++i) {
-        float v = BigYawStepControl(&st, 0.0f, 0.0f, 0.0f, dt, true, &dbg);
+        float v = BigYawStepControl(&st, 0.0f, 0.0f, 0.0f, dt, &dbg);
         assert(fabsf(v - prev) <= BIG_YAW_DECEL_MAX_RAD_S2 * dt + 1e-4f);
         prev = v;
     }
     assert(fabsf(prev) < 0.01f);
 
     /* NaN / Inf 拦截 */
-    float bad = BigYawStepControl(&st, NAN, INFINITY, -INFINITY, dt, true, &dbg);
+    float bad = BigYawStepControl(&st, NAN, INFINITY, -INFINITY, dt, &dbg);
     assert(isfinite(bad));
-    assert(BigYawStepControl(&st, 0.5f, 0.0f, 0.0f, 0.0f, true, &dbg) == 0.0f);
+    assert(BigYawStepControl(&st, 0.5f, 0.0f, 0.0f, 0.0f, &dbg) == 0.0f);
 }
 
 static void SimulateLoadedBigYaw(float motor_tau_s, const char *label)
@@ -210,7 +204,7 @@ static void SimulateLoadedBigYaw(float motor_tau_s, const char *label)
 
     for (int k = 0; k < 300; ++k) { /* 3.0 s */
         const float enc = psi_target - theta_big;
-        const float v_cmd = BigYawStepControl(&st, enc, 0.0f, 0.0f, dt, true, &dbg);
+        const float v_cmd = BigYawStepControl(&st, enc, 0.0f, 0.0f, dt, &dbg);
         /* 模拟 DM4310 速度环 + 载弹惯量滞后 */
         vel_big += (dt / (motor_tau_s + dt)) * (v_cmd - vel_big);
         theta_big += vel_big * dt;
@@ -251,7 +245,7 @@ static void SimulateSpinCompensation(void)
         phase = WrapAngle(phase + (2.0f * DOUBLE_YAW_PI / CHASSIS_SPIN_PERIOD_S) * dt);
 
         const float enc = -(theta_chassis + theta_big); /* 枪口锁世界 0 rad */
-        const float v_cmd = BigYawStepControl(&st, enc, 0.0f, -wz, dt, true, &dbg);
+        const float v_cmd = BigYawStepControl(&st, enc, 0.0f, -wz, dt, &dbg);
         vel_big += (dt / (0.10f + dt)) * (v_cmd - vel_big);
         theta_big += vel_big * dt;
         theta_chassis += wz * dt;

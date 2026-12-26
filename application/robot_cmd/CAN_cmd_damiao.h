@@ -38,6 +38,7 @@ extern void DmMitStop(Motor_s * motor);
 extern void DmMitCtrl(Motor_s * motor, float kp, float kd);
 extern void DmMitCtrlTorque(Motor_s * motor);
 HAL_StatusTypeDef DmMitCtrlTorqueChecked(Motor_s *motor);
+HAL_StatusTypeDef DmMitCtrlChecked(Motor_s *motor, float kp, float kd);
 extern void DmMitCtrlVelocity(Motor_s * motor, float kd);
 extern void DmMitCtrlPosition(Motor_s * motor, float kp, float kd);
 

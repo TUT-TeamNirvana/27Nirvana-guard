@@ -22,6 +22,10 @@
 void LogInit(void)
 {
     SEGGER_RTT_Init();
+#ifdef RM_RTT_USE_SEGGER
+    extern void StudioRttInit(void);
+    StudioRttInit();
+#endif
 }
 
 /**

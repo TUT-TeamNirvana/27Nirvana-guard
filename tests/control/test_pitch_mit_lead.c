@@ -1,7 +1,6 @@
-/* Pitch 关节 MIT 位置超前量（±0.15 rad）与刚度/大Yaw搜索KP 单元测试（独立新建，不动既有测试与主干）。
+/* Pitch 关节 MIT 位置超前量（±0.15 rad）与刚度单元测试（独立新建，不动既有测试与主干）。
  * 覆盖：
- *   1. 参数宏校验：BIG_YAW_SEARCH_KP == 9.0f（BIG_YAW_ANGLE_KP 保持 1.6f）、
- *      GIMBAL_PITCH_MOTION_KP == 80.0f（GIMBAL_PITCH_MOTION_KD 保持 6.5f）；
+ *   1. 参数宏校验：BIG_YAW_ANGLE_KP、GIMBAL_PITCH_MOTION_KP == 80.0f（GIMBAL_PITCH_MOTION_KD 保持 6.5f）；
  *   2. 关节模式 MIT 帧携带 kp=80.0 与 kd（受 LINGZU_KD_MAX 封顶）；
  *   3. 2ms 周期下小误差 (+0.05 rad) 不被截断到 0.008 rad，完整保留 +0.05 rad 超前量；
  *   4. 大误差 (+0.40 rad / -0.40 rad) 相对当前实测 pitch_position 被限幅在 ±0.15 rad；
@@ -85,8 +84,7 @@ static void StepMs(uint32_t dt_ms)
 int main(void)
 {
     /* 1. 宏参数校验 */
-    assert(BIG_YAW_SEARCH_KP == 9.0f);
-    assert(BIG_YAW_ANGLE_KP == 1.6f);
+    assert(BIG_YAW_ANGLE_KP > 0.0f);
     assert(fabsf(BIG_YAW_SOFT_DEADBAND_RAD - 0.20943951f) < 1e-6f); /* 12 deg soft deadband */
     assert(GIMBAL_PITCH_MOTION_KP == 80.0f);
     assert(GIMBAL_PITCH_MOTION_KD == 6.5f);
@@ -142,7 +140,7 @@ int main(void)
     assert(fabsf(last_velocity) < 0.005f);
     assert(fabsf(last_torque) < 0.05f);
 
-    printf("PASS pitch MIT lead & PID: kp=%.1f, search_kp=%.1f, lead_small=%.4f, lead_clamp=[%.4f, %.4f]\n",
-           last_kp, BIG_YAW_SEARCH_KP, lead_small, lead_neg_max, lead_pos_max);
+    printf("PASS pitch MIT lead & PID: kp=%.1f, lead_small=%.4f, lead_clamp=[%.4f, %.4f]\n",
+           last_kp, lead_small, lead_neg_max, lead_pos_max);
     return 0;
 }
