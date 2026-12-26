@@ -77,7 +77,7 @@ int main(void)
     Send();
     MakeFrame(9, NV1_MAX_TTL_NS, 0.5f);
     Send();
-    uint8_t sp[37] = {'S','P',1};
+    uint8_t sp[NV1_SP_FRAME_BYTES] = {'S','P',1};
     append_CRC16_check_sum(sp, sizeof(sp));
     PcUsbReceiveISR(sp, sizeof(sp));
     PcUsbTaskStep();

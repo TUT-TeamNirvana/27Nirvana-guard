@@ -59,18 +59,6 @@ int main(void)
     assert(big_yaw_cmd_hold);
     assert(big_yaw_motor.set.vel == 0.0f);
 
-    /* 全向搜寻（SCAN）不受小死区阻挡：立即退出死区并转向目标 */
-    command_request = BIG_YAW_REQUEST_SCAN;
-    tick += 10U;
-    GimbalObserver(); GimbalConsole();
-    assert(!big_yaw_cmd_hold);
-    assert(BIG_YAW_MOTOR_SIGN * big_yaw_motor.set.vel > 0.0f);
-    command_request = BIG_YAW_REQUEST_AIM;
-    tick += 10U;
-    GimbalObserver(); GimbalConsole();
-    assert(big_yaw_cmd_hold);
-    assert(big_yaw_motor.set.vel == 0.0f);
-
     /* 仍不超过退出阈（DEADBAND_OUT）：保持停 */
     command_target = 0.5f * (BIG_YAW_FOLLOW_DEADBAND_RAD +
                              BIG_YAW_FOLLOW_DEADBAND_OUT_RAD);

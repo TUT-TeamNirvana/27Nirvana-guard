@@ -154,7 +154,7 @@ static void TestAsymmetricAccelDecel(void)
 
     /* 起步加速：每拍增幅 <= BIG_YAW_ACCEL_MAX_RAD_S2 * dt */
     for (int i = 0; i < 250; ++i) {
-        float v = BigYawStepControl(&st, 1.0f, 6.0f, 0.0f, dt, true, &dbg);
+        float v = BigYawStepControl(&st, 1.0f, 6.0f, 0.0f, dt, &dbg);
         assert(v >= prev - 1e-5f);
         assert((v - prev) <= BIG_YAW_ACCEL_MAX_RAD_S2 * dt + 1e-4f);
         assert(fabsf(v) <= BIG_YAW_SPEED_MAX_RAD_S + 1e-4f);
@@ -165,7 +165,7 @@ static void TestAsymmetricAccelDecel(void)
     /* 松杆减速：每拍降幅 <= BIG_YAW_DECEL_MAX_RAD_S2 * dt，且确实比 ACCEL_MAX 更快刹车 */
     float max_decel_step = 0.0f;
     for (int i = 0; i < 300; ++i) {
-        float v = BigYawStepControl(&st, 0.0f, 0.0f, 0.0f, dt, true, &dbg);
+        float v = BigYawStepControl(&st, 0.0f, 0.0f, 0.0f, dt, &dbg);
         float drop = prev - v;
         if (drop > max_decel_step) max_decel_step = drop;
         assert(drop <= BIG_YAW_DECEL_MAX_RAD_S2 * dt + 1e-4f);
@@ -176,9 +176,9 @@ static void TestAsymmetricAccelDecel(void)
     assert(fabsf(prev) < 0.01f);
 
     /* NaN/Inf 拦截与非法 dt 保护 */
-    float guarded = BigYawStepControl(&st, NAN, INFINITY, -INFINITY, dt, true, &dbg);
+    float guarded = BigYawStepControl(&st, NAN, INFINITY, -INFINITY, dt, &dbg);
     assert(isfinite(guarded));
-    assert(BigYawStepControl(&st, 1.0f, 1.0f, 0.0f, 0.0f, true, &dbg) == 0.0f);
+    assert(BigYawStepControl(&st, 1.0f, 1.0f, 0.0f, 0.0f, &dbg) == 0.0f);
     printf("PASS asymmetric accel/decel: max_decel_rate=%.1f rad/s^2\n",
            max_decel_step / dt);
 }
@@ -195,7 +195,7 @@ static void TestStickReleaseCoastOvershoot(void)
 
     /* 先加速到稳态跟踪 */
     for (int k = 0; k < 300; ++k) {
-        float v_cmd = BigYawStepControl(&st, 0.15f, 4.0f, 0.0f, dt, true, &dbg);
+        float v_cmd = BigYawStepControl(&st, 0.15f, 4.0f, 0.0f, dt, &dbg);
         vel_big += (dt / (motor_tau_s + dt)) * (v_cmd - vel_big);
     }
     assert(vel_big > 2.5f);
@@ -207,7 +207,7 @@ static void TestStickReleaseCoastOvershoot(void)
     float prev_vel = vel_big;
     for (int k = 0; k < 1000; ++k) {
         const float err = stop_target - theta_big;
-        float v_cmd = BigYawStepControl(&st, err, 0.0f, 0.0f, dt, true, &dbg);
+        float v_cmd = BigYawStepControl(&st, err, 0.0f, 0.0f, dt, &dbg);
         vel_big += (dt / (motor_tau_s + dt)) * (v_cmd - vel_big);
         theta_big += vel_big * dt;
         float os = theta_big - stop_target;
