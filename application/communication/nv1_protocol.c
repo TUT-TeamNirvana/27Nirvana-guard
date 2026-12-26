@@ -181,7 +181,7 @@ static int HandleNv1Frame(Nv1Receiver *rx, const uint8_t frame[NV1_FRAME_BYTES],
 }
 
 int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t received_us, uint64_t mono_us,
-             Nv1VisionHandler on_sp37)
+             Nv1VisionHandler on_sp)
 {
     if (rx == NULL) return -1;
     if (rx->used >= sizeof(rx->buf)) {
@@ -207,7 +207,7 @@ int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t received_us, uint64_t mono_
             memcpy(sp_frame, rx->buf, NV1_SP_FRAME_BYTES);
             DropBytes(rx, NV1_SP_FRAME_BYTES);
             ++rx->sp_frames;
-            if (on_sp37 != NULL) on_sp37(sp_frame);
+            if (on_sp != NULL) on_sp(sp_frame);
             return 2;
         }
 

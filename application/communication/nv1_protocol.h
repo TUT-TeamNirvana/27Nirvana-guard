@@ -5,11 +5,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "sp_vision_protocol.h"
+
 #define NV1_HEAD_0 0x4EU  /* 'N' */
 #define NV1_HEAD_1 0x56U  /* 'V' */
 #define NV1_VERSION 0x01U
 #define NV1_FRAME_BYTES 34U
-#define NV1_SP_FRAME_BYTES 37U
+#define NV1_SP_FRAME_BYTES SP_VISION_RX_BYTES
+#define NV1_RX_BUF_BYTES ((NV1_FRAME_BYTES > NV1_SP_FRAME_BYTES) ? NV1_FRAME_BYTES : NV1_SP_FRAME_BYTES)
 #define NV1_MAX_TTL_NS 100000000ULL /* 100 ms */
 #define NV1_MAX_SPEED_M_S 2.5f
 
@@ -26,8 +29,8 @@ typedef struct {
 } Nv1Command;
 
 typedef struct {
-    uint8_t buf[NV1_SP_FRAME_BYTES];
-    uint64_t received_us[NV1_SP_FRAME_BYTES]; /* 滑窗重同步时保留原始接收时间 */
+    uint8_t buf[NV1_RX_BUF_BYTES];
+    uint64_t received_us[NV1_RX_BUF_BYTES]; /* 滑窗重同步时保留原始接收时间 */
     size_t used;
 
     bool has_seq;
@@ -57,10 +60,10 @@ void nv1_reset_session(Nv1Receiver *rx);
 void nv1_revoke_active(Nv1Receiver *rx);
 
 /* 单字节拆包入口：received_us 为该字节入队时间，mono_us 为同一时基的解析时间。
- * 返回 2=已分发完整 SP(37B)，1=已接收合法 NV(含撤销)，0=未成帧，-1=拒绝或 CRC 错。
- * on_sp37 在回调内同步消费已通过 CRC 的 37 字节原始帧，返回后指针失效。 */
+ * 返回 2=已分发完整 SP 帧，1=已接收合法 NV(含撤销)，0=未成帧，-1=拒绝或 CRC 错。
+ * on_sp 在回调内同步消费已通过 CRC 的原始 SP 帧，返回后指针失效。 */
 int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t received_us, uint64_t mono_us,
-             Nv1VisionHandler on_sp37);
+             Nv1VisionHandler on_sp);
 
 /* 每个底盘控制周期调用一次：仅当本地接收期限未到且有效时返回 1，否则清零输出并返回 0。 */
 int nv1_velocity(Nv1Receiver *rx, uint64_t mono_us,

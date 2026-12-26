@@ -35,8 +35,8 @@ static uint8_t tx[SP_VISION_TX_BYTES];
 static uint32_t last_tx;
 static uint32_t last_log;
 
-/* 通过 CRC 的 37B SP 帧同步转交原视觉解析函数，保持字段与语义完全不变。 */
-static void OnSp37Frame(const uint8_t frame[NV1_SP_FRAME_BYTES])
+/* 通过 CRC 的 SP 帧同步转交原视觉解析函数，保持字段与语义完全不变。 */
+static void OnSpFrame(const uint8_t frame[NV1_SP_FRAME_BYTES])
 {
     SpVisionParserFeed(&vision_parser, frame, NV1_SP_FRAME_BYTES, current_sp_rx_ms);
 }
@@ -146,11 +146,10 @@ void PcUsbInit(void)
     __set_PRIMASK(mask);
 }
 
-/* 放行 mode=1（瞄准）、mode=2（瞄准并发弹）与 mode=3（全向搜寻）作为有效视觉指令。 */
+/* 放行 mode=1（瞄准）与 mode=2（瞄准并发弹）作为有效视觉指令。 */
 static bool PcUsbCommandAccepted(uint8_t mode)
 {
-    return mode == SP_VISION_AIM || mode == SP_VISION_AIM_FIRE ||
-           mode == SP_VISION_SEARCH;
+    return mode == SP_VISION_AIM || mode == SP_VISION_AIM_FIRE;
 }
 
 void PcUsbRead(PcUsbSnapshot *out)
@@ -279,7 +278,7 @@ void PcUsbTaskStep(void)
         current_sp_rx_ms = received;
         const uint64_t mono_us = DWT_GetTimeline_us();
         const bool active_before = nv1_rx.active;
-        (void)nv1_feed(&nv1_rx, byte, received_us, mono_us, OnSp37Frame);
+        (void)nv1_feed(&nv1_rx, byte, received_us, mono_us, OnSpFrame);
         if (active_before && !nv1_rx.active) {
             rx_revoke_us = received_us;
         }

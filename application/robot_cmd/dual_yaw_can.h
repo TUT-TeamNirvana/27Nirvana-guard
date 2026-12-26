@@ -74,7 +74,7 @@ enum {
     BIG_YAW_RATE_DEGRADED = 1U << 4,
     BIG_YAW_RATE_DISAGREE = 1U << 5
 };
-enum { BIG_YAW_REQUEST_HOLD, BIG_YAW_REQUEST_AIM, BIG_YAW_REQUEST_SCAN };
+enum { BIG_YAW_REQUEST_HOLD = 0, BIG_YAW_REQUEST_AIM = 1 };
 
 /* 上板状态同步帧 (index = 2) 标志位 */
 enum {

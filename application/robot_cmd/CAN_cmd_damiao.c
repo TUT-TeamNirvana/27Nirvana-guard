@@ -399,6 +399,25 @@ HAL_StatusTypeDef DmMitCtrlTorqueChecked(Motor_s *motor)
                    motor->set.tor);
 }
 
+HAL_StatusTypeDef DmMitCtrlChecked(Motor_s *motor, float kp, float kd)
+{
+    if (motor == NULL || motor->mode != DM_MODE_MIT || motor->id == 0U ||
+        !isfinite(motor->set.pos) || motor->set.pos < DM_P_MIN ||
+        motor->set.pos > DM_P_MAX ||
+        !isfinite(motor->set.vel) || motor->set.vel < DM_V_MIN ||
+        motor->set.vel > DM_V_MAX ||
+        !isfinite(motor->set.tor) || motor->set.tor < DM_T_MIN ||
+        motor->set.tor > DM_T_MAX ||
+        !isfinite(kp) || kp < DM_KP_MIN || kp > DM_KP_MAX ||
+        !isfinite(kd) || kd < DM_KD_MIN || kd > DM_KD_MAX) {
+        return HAL_ERROR;
+    }
+    hcan_t *hcan = GetHcanPoint(motor);
+    if (hcan == NULL) return HAL_ERROR;
+    return MitCtrl(hcan, motor->id, motor->set.pos, motor->set.vel, kp, kd,
+                   motor->set.tor);
+}
+
 /**
  * @brief          达妙电机使用MIT模式控制速度
  * @param[in]      motor 电机结构体

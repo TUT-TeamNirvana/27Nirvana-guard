@@ -368,6 +368,33 @@ uint8_t PowerRlsTryUpdate(
     return 1U;
 }
 
+float PowerEnergyApplyBufferGuard(
+    float requested_limit_w,
+    float base_power_w,
+    uint16_t energy_buffer_j,
+    uint8_t referee_valid)
+{
+    if (!isfinite(base_power_w) || base_power_w <= 0.0f) return 0.0f;
+    const float safe_floor_w = base_power_w * POWER_ENERGY_BUFFER_GUARD_COEFF;
+    if (!isfinite(requested_limit_w) || requested_limit_w <= 0.0f) return safe_floor_w;
+    if (!referee_valid) return fminf(requested_limit_w, safe_floor_w);
+
+    const float buf = (float)energy_buffer_j;
+    if (buf <= POWER_ENERGY_BUFFER_HARD_GUARD_J)
+    {
+        return fminf(requested_limit_w, safe_floor_w);
+    }
+    if (buf < POWER_ENERGY_BUFFER_SOFT_GUARD_J && requested_limit_w > safe_floor_w)
+    {
+        const float span = POWER_ENERGY_BUFFER_SOFT_GUARD_J - POWER_ENERGY_BUFFER_HARD_GUARD_J;
+        const float ratio = span > POWER_EPSILON
+            ? ClampFloat((buf - POWER_ENERGY_BUFFER_HARD_GUARD_J) / span, 0.0f, 1.0f)
+            : 0.0f;
+        return safe_floor_w + ratio * (requested_limit_w - safe_floor_w);
+    }
+    return requested_limit_w;
+}
+
 /* ---------------- shaobing_base omni-chassis adapter ---------------- */
 #ifndef POWER_MODULE_STANDALONE
 #if CHASSIS_TYPE == CHASSIS_OMNI_WHEEL
@@ -392,7 +419,7 @@ static uint32_t chassis_rls_update_count;
 static float chassis_rls_prev_power_w;
 static uint8_t chassis_rls_has_prev_power;
 
-#define POWER_ENERGY_REFEREE_SURVIVAL_J     50.0f
+#define POWER_ENERGY_REFEREE_SURVIVAL_J     35.0f
 #define POWER_ENERGY_REFEREE_FULL_J         60.0f
 #define POWER_ENERGY_PD_KP                  50.0f
 #define POWER_ENERGY_PD_KD                  0.2f
@@ -509,14 +536,16 @@ static float PowerEnergyUpdate(void)
     }
     else if (referee_valid)
     {
-        /* No trusted capacitor output: referee buffer may reduce, never boost, power. */
+        /* 无超电时允许在安全缓冲区间(35~60J)适度借用裁判缓冲能量，并由下方硬护栏托底防扣血。 */
         PowerEnergySelectSource(2U);
         chassis_energy_debug.energy_feedback = ClampFloat(
             (float)energy_buffer, 0.0f, POWER_ENERGY_REFEREE_FULL_J);
         base_target = POWER_ENERGY_REFEREE_SURVIVAL_J;
         full_target = POWER_ENERGY_REFEREE_FULL_J;
-        chassis_energy_debug.power_upper_limit_w = base_power;
-        chassis_energy_debug.requested_power_w = base_power;
+        chassis_energy_debug.power_upper_limit_w =
+            base_power + POWER_ENERGY_BUFFER_BOOST_MAX_W;
+        chassis_energy_debug.requested_power_w = chassis_energy_boost_enabled ?
+            chassis_energy_debug.power_upper_limit_w : base_power;
     }
     else
     {
@@ -540,10 +569,14 @@ static float PowerEnergyUpdate(void)
     chassis_energy_debug.full_max_power_w = ClampFloat(
         fmaxf(base_power - chassis_energy_debug.full_pd_output_w, minimum_power),
         minimum_power, chassis_energy_debug.base_max_power_w);
-    chassis_energy_debug.final_power_limit_w = ClampFloat(
-        chassis_energy_debug.requested_power_w,
-        chassis_energy_debug.full_max_power_w,
-        chassis_energy_debug.base_max_power_w);
+    chassis_energy_debug.final_power_limit_w = PowerEnergyApplyBufferGuard(
+        ClampFloat(
+            chassis_energy_debug.requested_power_w,
+            chassis_energy_debug.full_max_power_w,
+            chassis_energy_debug.base_max_power_w),
+        base_power,
+        energy_buffer,
+        referee_valid);
     return chassis_energy_debug.final_power_limit_w;
 }
 

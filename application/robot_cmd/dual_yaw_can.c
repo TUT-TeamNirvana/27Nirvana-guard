@@ -246,7 +246,7 @@ bool BoardLinkUnpackNavigation(const uint8_t data[8], BoardNavigation_t *value)
 
 bool BoardLinkPackYawCommand(const BigYawCommand_t *value, uint8_t data[8])
 {
-    if (value == NULL || data == NULL || value->request > BIG_YAW_REQUEST_SCAN ||
+    if (value == NULL || data == NULL || value->request > BIG_YAW_REQUEST_AIM ||
         !AngleValid(value->relative_target_rad) || !isfinite(value->rate_ff_rad_s))
         return false;
 
@@ -271,7 +271,7 @@ bool BoardLinkUnpackYawCommand(const uint8_t data[8], BigYawCommand_t *value)
         .valid = (data[6] & 1U) != 0U,
         .seq = data[7]
     };
-    if (!AngleValid(next.relative_target_rad) || next.request > BIG_YAW_REQUEST_SCAN) return false;
+    if (!AngleValid(next.relative_target_rad) || next.request > BIG_YAW_REQUEST_AIM) return false;
     *value = next;
     return true;
 }

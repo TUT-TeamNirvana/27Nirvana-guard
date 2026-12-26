@@ -141,7 +141,7 @@
 #define KI_CHASSIS_BODY_VEL (0.20f) // 10ms外环：0.002/10ms = 0.20/s（独立于2ms内环周期）
 #define MAX_IOUT_CHASSIS_BODY_VEL (0.15f) // m/s
 #define MAX_OUT_CHASSIS_BODY_VEL (0.30f) // 每轴修正m/s
-#define CHASSIS_BODY_MAX_SPEED (2.4f) // 修正后合速度上限，独立于2.0m/s遥控目标
+#define CHASSIS_BODY_MAX_SPEED (4.0f) // 拉高合速度上限，完全交由功率环+超电动态压制
 #define CHASSIS_BODY_VEL_PERIOD_MS 10U
 #define CHASSIS_BODY_VEL_SETPOINT_DEADZONE (0.02f)
 /* 整车旋转角速度外环：IMU Z反馈，10ms PI，输出追加到原Wz给定。
@@ -154,10 +154,10 @@
 #define MAX_IOUT_CHASSIS_YAW_RATE (0.25f) // rad/s
 #define MAX_OUT_CHASSIS_YAW_RATE (0.60f) // rad/s，纠偏量
 #define CHASSIS_YAW_COMMAND_MAX (5.0f) // rad/s，追加纠偏后的硬上限，不改变遥控±4
-#define CHASSIS_SPIN_WZ (8.0f) // 左拨杆中档，正值逆时针
+#define CHASSIS_SPIN_WZ (14.0f) // 拉高小陀螺目标(≈2.23转/秒)，完全交由功率环+超电动态压制
 #define CHASSIS_SPIN_WZ_LOW (6.0f) // 左拨杆下档
-#define CHASSIS_SPIN_WZ_HIGH (10.0f) // 左拨杆上档
-#define CHASSIS_SPIN_MAX_SPEED (1.5f) // 小陀螺车体系平移目标合速度，m/s
+#define CHASSIS_SPIN_WZ_HIGH (15.0f) // 左拨杆上档（上限留给功率环压）
+#define CHASSIS_SPIN_MAX_SPEED (2.8f) // 小陀螺车体系平移目标合速度，m/s
 #define CHASSIS_SPIN_COMMAND_MAX (CHASSIS_SPIN_WZ_HIGH + MAX_OUT_CHASSIS_YAW_RATE)
 #define CHASSIS_SPIN_EXIT_RATE (0.15f) // 退出旋转后降至此角速度以内才捕获新航向
 #define CHASSIS_YAW_RATE_PERIOD_MS 10U
@@ -179,7 +179,7 @@
  * 上电及故障恢复要求三轴回中后才重新使能；遥控掉线等异常仍立即锁定。 */
 #define CHASSIS_RC_DEADLINE (30.0f)
 #define CHASSIS_RC_MAX_RANGE (660.0f)
-#define CHASSIS_RC_MAX_SPEED (2.0f)      // m/s，保留原轮径/减速比，需实测校核
+#define CHASSIS_RC_MAX_SPEED (3.5f)      // m/s，拉高目标完全交由功率环+超电压制
 #define CHASSIS_RC_MAX_VELOCITY (4.0f)   // rad/s，普通模式
 #define CHASSIS_IMU_YAW_SIGN 1 // IMU映射至底盘系：逆时针角速度为正，首测必须核对
 /* DM-J4310编码器正方向与底盘Yaw正方向相反；仅修正底盘使用的云台相对角。 */

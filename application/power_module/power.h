@@ -16,16 +16,31 @@ extern "C" {
 #define POWER_M3508_CURRENT_COMMAND_MAX_DEFAULT  16384
 
 #ifndef POWER_ENERGY_CAP_SURVIVAL_RAW
-/* 0x051 cap_energy raw value: at/below this point no extra cap power is allowed. */
-#define POWER_ENERGY_CAP_SURVIVAL_RAW 100U
+/* 0x051 cap_energy raw value: at/below this point no extra cap power is allowed (~23.5%). */
+#define POWER_ENERGY_CAP_SURVIVAL_RAW 60U
 #endif
 #ifndef POWER_ENERGY_CAP_FULL_RAW
-/* High-energy target which leaves headroom for regenerative energy. */
+/* High-energy target which leaves headroom for regenerative energy (~90%). */
 #define POWER_ENERGY_CAP_FULL_RAW 230U
 #endif
 #ifndef POWER_ENERGY_MAX_CAP_DISCHARGE_W
 /* Maximum power added above the referee/base chassis power limit. */
-#define POWER_ENERGY_MAX_CAP_DISCHARGE_W 150.0f
+#define POWER_ENERGY_MAX_CAP_DISCHARGE_W 200.0f
+#endif
+#ifndef POWER_ENERGY_BUFFER_BOOST_MAX_W
+/* Extra power allowed from referee energy buffer when supercap is unavailable. */
+#define POWER_ENERGY_BUFFER_BOOST_MAX_W 40.0f
+#endif
+#ifndef POWER_ENERGY_BUFFER_HARD_GUARD_J
+/* Hard anti-HP-loss guard: below/at this buffer, clamp power <= base * guard_coeff. */
+#define POWER_ENERGY_BUFFER_HARD_GUARD_J 20.0f
+#endif
+#ifndef POWER_ENERGY_BUFFER_SOFT_GUARD_J
+/* Soft guard start: linearly taper extra power between HARD_GUARD and SOFT_GUARD. */
+#define POWER_ENERGY_BUFFER_SOFT_GUARD_J 40.0f
+#endif
+#ifndef POWER_ENERGY_BUFFER_GUARD_COEFF
+#define POWER_ENERGY_BUFFER_GUARD_COEFF 0.85f
 #endif
 
 /* 在线 RLS 辨识门控与物理夹紧参数。 */
@@ -172,6 +187,13 @@ uint8_t PowerRlsTryUpdate(
     uint8_t has_previous_power,
     float previous_measured_power_w,
     uint8_t feedback_valid);
+
+/* Anti-HP-loss referee energy buffer guard (applies with or without supercap). */
+float PowerEnergyApplyBufferGuard(
+    float requested_limit_w,
+    float base_power_w,
+    uint16_t energy_buffer_j,
+    uint8_t referee_valid);
 
 /* Project adapter. Called after ChassisConsole() and before ChassisSendCmd(). */
 void ChassisPowerLimit(void);

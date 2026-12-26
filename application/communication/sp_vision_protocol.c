@@ -33,9 +33,8 @@ static bool FiniteCommand(const SpVisionCommand *command)
     const float values[] = {
         command->yaw, command->yaw_vel, command->yaw_acc,
         command->pitch, command->pitch_vel, command->pitch_acc,
-        command->big_yaw_yaw, command->big_yaw_pitch,
     };
-    if (command->mode > SP_VISION_SEARCH) return false;
+    if (command->mode > SP_VISION_AIM_FIRE) return false;
     for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i)
         if (!isfinite(values[i])) return false;
     return true;
@@ -78,8 +77,6 @@ void SpVisionParserFeed(SpVisionParser *parser, const uint8_t *data,
                 .pitch = ReadFloat(parser->bytes + 15U),
                 .pitch_vel = ReadFloat(parser->bytes + 19U),
                 .pitch_acc = ReadFloat(parser->bytes + 23U),
-                .big_yaw_yaw = ReadFloat(parser->bytes + 27U),
-                .big_yaw_pitch = ReadFloat(parser->bytes + 31U),
             };
             if (FiniteCommand(&command)) {
                 parser->command = command;
@@ -108,7 +105,7 @@ bool SpVisionCommandRead(const SpVisionParser *parser, uint32_t now_ms,
 bool SpVisionEncodeState(const SpGimbalState *state,
                          uint8_t out[SP_VISION_TX_BYTES])
 {
-    if (state == NULL || out == NULL || state->mode > SP_VISION_SEARCH ||
+    if (state == NULL || out == NULL || state->mode > SP_VISION_AIM_FIRE ||
         !isfinite(state->yaw) || !isfinite(state->yaw_vel) ||
         !isfinite(state->pitch) || !isfinite(state->pitch_vel) ||
         !isfinite(state->bullet_speed) || state->bullet_speed <= 0.0f)

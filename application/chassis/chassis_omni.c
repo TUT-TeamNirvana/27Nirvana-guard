@@ -11,7 +11,6 @@
 #include "IMU.h"
 #include "gimbal.h"
 #include "dual_yaw_can.h"
-#include "chassis_telemetry.h"
 #include "kalman_filter.h"
 #include "bsp_log.h"
 #include <math.h>
@@ -339,7 +338,6 @@ void ChassisInit(void)
         }
     }
     Lock(config_ok ? CHASSIS_STOP_INITIALIZING : CHASSIS_STOP_CONFIG, 1);
-    ChassisTelemetryInit();
     status.last_update_ms = HAL_GetTick();
     PublishStatus();
 }
@@ -468,22 +466,20 @@ static void LogDiag(void)
         const PowerEnergyStatus *en = PowerEnergyGetDebug();
         SupCap_s cap;
         GetSupCapSnapshot(&cap);
-        /* SEGGER_RTT_printf 不支持 %f，功率值按 0.1 W 整数打印（如 800 表示 80.0 W）。 */
+        /* 精简字段保证整行 <120B 不被 RTT 日志槽截断；功率按 0.1W、k1/k2 按 1e-3 整数打印。 */
         LOGINFO(
-            "[power] cap_st=%u cap_ok=%u cap_fl=0x%02X cap_e=%u cap_p10=%ld ref_ok=%u ref_lim10=%ld "
-            "buf=%u plo10=%ld phi10=%ld pup10=%ld pmax10=%ld ppre10=%ld ppost10=%ld lim=%u feas=%u",
-            (unsigned)cap.state, (unsigned)en->cap_feedback_valid,
-            (unsigned)en->cap_status_flags, (unsigned)en->cap_energy,
+            "[power] st=%u fl=%02X e=%u p=%ld ref=%ld buf=%u pmx=%ld pre=%ld pst=%ld lim=%u k1=%ld k2=%ld rn=%lu",
+            (unsigned)cap.state, (unsigned)en->cap_status_flags, (unsigned)en->cap_energy,
             (long)(en->measured_chassis_power_w * 10.0f),
-            (unsigned)en->referee_feedback_valid, (long)(en->referee_power_limit_w * 10.0f),
+            (long)(en->referee_power_limit_w * 10.0f),
             (unsigned)en->referee_energy_buffer,
-            (long)(en->full_max_power_w * 10.0f),
-            (long)(en->base_max_power_w * 10.0f),
-            (long)(en->power_upper_limit_w * 10.0f),
             (long)(en->final_power_limit_w * 10.0f),
             (long)(pw->power_before_w * 10.0f),
             (long)(pw->power_after_w * 10.0f),
-            (unsigned)pw->limited, (unsigned)pw->feasible);
+            (unsigned)pw->limited,
+            (long)(en->rls_k1 * 1000.0f),
+            (long)(en->rls_k2 * 1000.0f),
+            (unsigned long)en->rls_update_count);
     }
 #endif
 }
@@ -680,8 +676,17 @@ void ChassisReference(void)
     chassis.reference_rc = (Reference_t){.vx = body_forward, .vy = body_left,
         .wz = target_wz};
 
-    if (!CHASSIS_BODY_VEL_ENABLE)
+    if (!CHASSIS_BODY_VEL_ENABLE || chassis.mode == CHASSIS_SPIN)
     {
+        /* 小陀螺时车体系 vx/vy 高频正弦换向，跳过 10ms 旋转车体系外环与卡尔曼滞后，直通 500Hz 轮速内环。 */
+        if (chassis.mode == CHASSIS_SPIN && body_outer_ready)
+        {
+            PID_clear(&chassis_pid.body_velocity[0]);
+            PID_clear(&chassis_pid.body_velocity[1]);
+            body_vx_correction = body_vy_correction = 0.0f;
+            body_outer_ready = 0;
+            body_reference_last_valid = 0;
+        }
         chassis.reference = chassis.reference_rc;
         ApplyYawRate();
         return;
@@ -818,6 +823,5 @@ void ChassisSendCmd(void)
     chassis_control_debug.yaw_measured = CHASSIS_IMU_YAW_SIGN * imu_snapshot.yaw_rate_rad_s;
     status.mode = chassis.mode;
     PublishStatus();
-    ChassisTelemetrySample();
 }
 #endif

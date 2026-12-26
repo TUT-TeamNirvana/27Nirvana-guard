@@ -80,6 +80,9 @@ include_directories(Middlewares/Third_Party/FreeRTOS/Source/include)
 include_directories(Middlewares/Third_Party/FreeRTOS/Source/portable/GCC/ARM_CM4F)
 # SEGGER RTT（J-Link 实时日志）
 include_directories(Middlewares/Third_Party/SEGGER/RTT)
+set(RTT_SDK "${CMAKE_CURRENT_SOURCE_DIR}/tools/rm-wireless-rtt-studio/mcu_sdk")
+include_directories("${RTT_SDK}/include")
+add_compile_definitions(RM_RTT_USE_SEGGER)
 include_directories(Middlewares/Third_Party/SEGGER/Config)
 
 add_executable(StandardRobotpp_master
@@ -112,8 +115,12 @@ add_executable(StandardRobotpp_master
         # application/chassis/chassis_mecanum.h
         application/chassis/chassis_omni.c
         application/chassis/chassis_omni.h
-        application/chassis/chassis_telemetry.c
-        application/chassis/chassis_telemetry.h
+        application/communication/studio_rtt.c
+        ${RTT_SDK}/src/core/rm_rtt_core.c
+        ${RTT_SDK}/src/core/rm_rtt_frame.c
+        ${RTT_SDK}/src/core/rm_rtt_param.c
+        ${RTT_SDK}/src/io/rm_rtt_bootbuf.c
+        ${RTT_SDK}/src/io/rm_rtt_segger_io.c
         application/chassis/chassis_power_control.c
         application/chassis/chassis_power_control.h
         # application/chassis/chassis_steering.c

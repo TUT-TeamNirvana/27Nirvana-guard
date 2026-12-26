@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SP_VISION_RX_BYTES 37U
+#define SP_VISION_RX_BYTES 29U
 #define SP_VISION_TX_BYTES 43U
 #define SP_VISION_TIMEOUT_MS 200U
 
@@ -13,7 +13,6 @@ typedef enum {
     SP_VISION_IDLE = 0,
     SP_VISION_AIM = 1,
     SP_VISION_AIM_FIRE = 2,
-    SP_VISION_SEARCH = 3,
 } SpVisionMode;
 
 typedef struct {
@@ -24,8 +23,6 @@ typedef struct {
     float pitch;
     float pitch_vel;
     float pitch_acc;
-    float big_yaw_yaw;
-    float big_yaw_pitch;
 } SpVisionCommand;
 
 typedef struct {

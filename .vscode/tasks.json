@@ -107,35 +107,8 @@
       "problemMatcher": [],
       "command": "pwsh",
       "type": "process",
-      "args": [
-        "-NoProfile",
-        "-File",
-        "${workspaceFolder}/tools/debug_chain.ps1",
-        "-Action",
-        "Capture",
-        "-Channel",
-        "0",
-        "-Seconds",
-        "10"
-      ],
-      "label": "Capture RTT channel 0"
-    },
-    {
-      "problemMatcher": [],
-      "command": "pwsh",
-      "type": "process",
-      "args": [
-        "-NoProfile",
-        "-File",
-        "${workspaceFolder}/tools/debug_chain.ps1",
-        "-Action",
-        "Capture",
-        "-Channel",
-        "1",
-        "-Seconds",
-        "10"
-      ],
-      "label": "Capture RTT channel 1"
+      "args": ["-NoProfile", "-File", "${workspaceFolder}/start_rtt_viewer.ps1", "-Sim"],
+      "label": "RTT Studio Simulation"
     }
   ],
   "version": "2.0.0",

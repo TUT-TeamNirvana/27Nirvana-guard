@@ -73,7 +73,14 @@ void Float2Str(char *str, float va);
     SEGGER_RTT_printf(LOG_BUFFER_INDEX, "  %s" format "\r\n", type, ##__VA_ARGS__)
 #endif
 
-/* 无颜色日志 */
+/* 无颜色日志 / 级别日志：接入 RM Studio 时桥接到 rm_rtt_log()（通道 1 二进制流） */
+#ifdef RM_RTT_USE_SEGGER
+void StudioRttLogPush(uint8_t level, const char *fmt, ...);
+#define LOG(format, ...)        StudioRttLogPush(1U, format, ##__VA_ARGS__)
+#define LOGINFO(format, ...)    StudioRttLogPush(1U, format, ##__VA_ARGS__)
+#define LOGWARNING(format, ...) StudioRttLogPush(2U, format, ##__VA_ARGS__)
+#define LOGERROR(format, ...)   StudioRttLogPush(3U, format, ##__VA_ARGS__)
+#else
 #define LOG(format, ...) LOG_PROTO("", "", format, ##__VA_ARGS__)
 /* information */
 #define LOGINFO(format, ...) LOG_PROTO("[I] ", RTT_CTRL_TEXT_BRIGHT_GREEN, format, ##__VA_ARGS__)
@@ -81,6 +88,7 @@ void Float2Str(char *str, float va);
 #define LOGWARNING(format, ...) LOG_PROTO("[W] ", RTT_CTRL_TEXT_BRIGHT_YELLOW, format, ##__VA_ARGS__)
 /* error */
 #define LOGERROR(format, ...) LOG_PROTO("[E] ", RTT_CTRL_TEXT_BRIGHT_RED, format, ##__VA_ARGS__)
+#endif
 
 #endif /* BSP_LOG_H */
 /*------------------------------ End of File ------------------------------*/
