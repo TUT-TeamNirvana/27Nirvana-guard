@@ -26,7 +26,9 @@
 #ifndef PC_LINK_ENABLE
 #define PC_LINK_ENABLE 0  // 暂停RK3588 MiniPC视觉链路，云台使用遥控器控制
 #endif
+#ifndef VISION_REMOTE_INTERLOCK_ENABLE
 #define VISION_REMOTE_INTERLOCK_ENABLE 1   // 遥控在线：左中视觉跟随不发弹；左上视觉跟随并发弹；左下纯遥控不授权视觉
+#endif
 #define PITCH_OFFLINE_PROTECTION_ENABLE 1  // Pitch运行后反馈超时触发停机并自动重新使能
 #ifndef PC_AIM_ENABLE
 #define PC_AIM_ENABLE 0  // 双Yaw直接使用目标XYZ平面解算

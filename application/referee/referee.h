@@ -20,6 +20,21 @@
 #include "protocol.h"
 #include "stdbool.h"
 #include "attribute_typedef.h"
+#include "dc1.h"
+
+/* RM 2025/2026 裁判系统串口协议 0x0209 (rfid_status + rfid_status_2) 位域掩码：
+ * - bit 1:      己方中央高地增益点
+ * - bit 2:      对方中央高地增益点
+ * - bit 19:     己方与资源区不重叠补给区 / RMUL 补给区
+ * - bit 20:     己方与资源区重叠补给区
+ * - bit 23:     中心增益点（仅 RMUL 适用；注：2024 V1.6.1 曾为 bit 19）
+ * - bit 26..29: 己方地形跨越增益点（隧道）
+ * 若 2027 赛季裁判服务器协议更新，上场前需按最新附录复核位偏移。 */
+#define REFEREE_RFID_SUPPLY_MASK         ((uint32_t)((1U << 19) | (1U << 20)))
+#define REFEREE_RFID_HIGHLAND_SELF_MASK  ((uint32_t)(1U << 1))
+#define REFEREE_RFID_CENTER_MASK         ((uint32_t)(1U << 23))
+#define REFEREE_RFID_HIGHLAND_ENEMY_MASK ((uint32_t)(1U << 2))
+#define REFEREE_RFID_TUNNEL_MASK         ((uint32_t)((1U << 26) | (1U << 27) | (1U << 28) | (1U << 29)))
 
 /* 下面的协议结构体用 ARMCC 风格写成 `typedef struct {...} X;`。
  * GCC 会忽略写在 struct 前面的 packed 属性，所以这里用 #pragma pack(1) 保证与裁判系统
@@ -35,13 +50,13 @@ typedef enum
     RED_STANDARD_2  = 4,
     RED_AERIAL      = 6,
     RED_SENTRY      = 7,
-    BLUE_HERO       = 11,
-    BLUE_ENGINEER   = 12,
-    BLUE_STANDARD_1 = 13,
-    BLUE_STANDARD_2 = 14,
-    BLUE_STANDARD_3 = 15,
-    BLUE_AERIAL     = 16,
-    BLUE_SENTRY     = 17,
+    BLUE_HERO       = 101,
+    BLUE_ENGINEER   = 102,
+    BLUE_STANDARD_1 = 103,
+    BLUE_STANDARD_2 = 104,
+    BLUE_STANDARD_3 = 105,
+    BLUE_AERIAL     = 106,
+    BLUE_SENTRY     = 107,
 } robot_id_t;
 typedef enum
 {
@@ -363,8 +378,10 @@ typedef struct {
     uint16_t heat, heat_limit;
     float bullet_speed_m_s;
     uint8_t team_color;
+    bool shooter_power_off;
 } RefereeShootSnapshot_t;
 bool GetRefereeShootSnapshot(RefereeShootSnapshot_t *out);
+bool GetRefereeDecisionSnapshot(CanRefereePartA_t *part_a, CanRefereePartB_t *part_b);
 extern float GetCustomControllerPos(uint8_t index);
 
 #pragma pack(pop)

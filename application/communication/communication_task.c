@@ -15,6 +15,7 @@
 #include "referee.h"
 #else
 #include "gimbal.h"
+#include "pc_usb_link.h"
 #include "shoot_fric_trigger.h"
 #endif
 
@@ -53,8 +54,20 @@ static void PublishLowerBoardSnapshots(void)
         .bullet_speed_m_s = referee.bullet_speed_m_s,
         .team_color = referee.team_color,
         .valid = shoot_data_valid,
+        .shooter_power_off = referee.shooter_power_off,
     };
     BoardLinkPublishRefereeState(&referee_state);
+
+    /* 决策裁判摘要 A/B（100ms 低频错峰发送，供上板封装 DR1 26B 上行帧）。
+     * 裁判离线或未收到 0x0201 时清零快照并置未知控制度，避免发布陈旧血量/RFID 字段。 */
+    CanRefereePartA_t ref_a = {0};
+    CanRefereePartB_t ref_b = {0};
+    if (!GetRefereeDecisionSnapshot(&ref_a, &ref_b)) {
+        memset(&ref_a, 0, sizeof(ref_a));
+        memset(&ref_b, 0, sizeof(ref_b));
+        ref_b.control_degree_self = DC1_CONTROL_DEGREE_UNKNOWN;
+    }
+    BoardLinkPublishDecisionReferee(&ref_a, &ref_b);
 
     /* index = 3: 底盘就绪（初始化 + 轮电机编码器在线 + 底盘 IMU 就绪 + 超电可加速标志）。 */
     BoardChassisReadiness_t readiness = {0};
@@ -65,6 +78,9 @@ static void PublishLowerBoardSnapshots(void)
     }
     const PowerEnergyStatus *energy = PowerEnergyGetDebug();
     if (energy != NULL && energy->cap_feedback_valid) {
+        readiness.cap_energy_valid = true;
+        readiness.cap_energy_pct = (uint8_t)(((uint32_t)energy->cap_energy * 100U + 127U) / 255U);
+        if (readiness.cap_energy_pct > 100U) readiness.cap_energy_pct = 100U;
         if (energy->power_tier == POWER_TIER_RECHARGE) {
             readiness.flags |= CHASSIS_READY_CAP_RECHARGE;
         } else {
@@ -97,6 +113,41 @@ static void PublishUpperBoardSnapshots(void)
     }
 #endif
     BoardLinkPublishUpperState(&state);
+
+    /* 打包 DR1 26B 决策状态帧交由 USB 任务以 10Hz 穿插上行。 */
+    CanRefereePartA_t ref_a = {0};
+    CanRefereePartB_t ref_b = {0};
+    const bool ref_ok = BoardLinkGetDecisionReferee(&ref_a, &ref_b);
+    BoardChassisReadiness_t readiness = {0};
+    const bool ready_ok = BoardLinkGetChassisReadiness(&readiness);
+    Dr1Status dr1 = {0};
+    dr1.game_progress = ref_ok ? ref_a.game_progress : 0U;
+    dr1.robot_id = ref_ok ? ref_a.robot_id : 0U;
+    dr1.power_tier = (uint8_t)GimbalPowerTier();
+    if (dr1.power_tier > DC1_POWER_TIER_BOOST) dr1.power_tier = DC1_POWER_TIER_NORMAL;
+    dr1.cap_energy_pct = (ready_ok && readiness.cap_energy_valid)
+        ? readiness.cap_energy_pct : DC1_CAP_ENERGY_OFFLINE;
+    dr1.timestamp_ms = HAL_GetTick();
+    dr1.stage_remain_time = ref_ok ? ref_a.stage_remain_time : 0U;
+    dr1.current_hp = ref_ok ? ref_a.current_hp : 0U;
+    dr1.maximum_hp = ref_ok ? ref_a.maximum_hp : 0U;
+    dr1.allowance_17mm = ref_ok ? ref_b.allowance_17mm : 0U;
+    dr1.status_bits = ref_ok ? (uint16_t)(ref_b.status_bits & ~DC1_STATUS_RESERVED_MASK) : 0U;
+    dr1.control_degree_self = ref_ok ? ref_b.control_degree_self : DC1_CONTROL_DEGREE_UNKNOWN;
+    PcUsbSetDecisionStatus(&dr1);
+
+    /* 将上位机 DC1 指令同步给下板；cap_boost_enabled 由云台任务本地维护，避免跨任务写竞争。 */
+    PcUsbSnapshot pc_snap = {0};
+    PcUsbRead(&pc_snap);
+    CanDecisionCmd_t dcmd = {0};
+    if (pc_snap.dc1_valid) {
+        dcmd.chassis_mode = pc_snap.dc1.chassis_mode;
+        dcmd.spin_vel_mrad_s = pc_snap.dc1.spin_vel_mrad_s;
+        dcmd.decision_state = pc_snap.dc1.decision_state;
+        BoardLinkPublishDecisionCmd(&dcmd, true);
+    } else {
+        BoardLinkPublishDecisionCmd(&dcmd, false);
+    }
 }
 #endif
 
@@ -111,12 +162,15 @@ static void LogBoardLink(void)
 #if ROBOT_BOARD_ROLE == BOARD_ROLE_CHASSIS
     BoardUpperState_t upper = {0};
     const bool upper_valid = BoardLinkGetUpperState(&upper);
-    LOGINFO("[board] peer=%u tx=%lu busy=%lu err=%lu exp=%lu upper=%u flags=%u freq=%ld yaw=%ld pitch=%ld",
+    CanDecisionCmd_t dcmd = {0};
+    const bool dcmd_valid = BoardLinkGetDecisionCmd(&dcmd);
+    LOGINFO("[board] peer=%u tx=%lu busy=%lu err=%lu exp=%lu upper=%u flags=%u freq=%ld yaw=%ld pitch=%ld dc=%u/%u/%u",
         (unsigned)BoardLinkPeerOnline(), (unsigned long)tx.accepted,
         (unsigned long)tx.busy, (unsigned long)tx.errors,
         (unsigned long)can2_tx_expired, (unsigned)upper_valid,
         (unsigned)upper.flags, (long)(upper.bullet_freq_hz * 1000.0f),
-        (long)(upper.small_yaw_angle_rad * 1000.0f), (long)(upper.pitch_angle_rad * 1000.0f));
+        (long)(upper.small_yaw_angle_rad * 1000.0f), (long)(upper.pitch_angle_rad * 1000.0f),
+        (unsigned)dcmd_valid, (unsigned)dcmd.chassis_mode, (unsigned)dcmd.decision_state);
 #else
     BoardRefereeState_t referee = {0};
     const bool referee_valid = BoardLinkGetRefereeState(&referee);

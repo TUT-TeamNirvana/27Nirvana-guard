@@ -40,6 +40,13 @@ if(DEFINED PC_LINK_ENABLE)
     endif()
     add_compile_definitions(PC_LINK_ENABLE=${PC_LINK_ENABLE})
 endif()
+# NV1 底盘执行器隔离开关：未传时源码默认安全置 1（仅解算不驱动底盘）；实车自主部署传入 -DNV1_ACTUATOR_ISOLATE=0。
+if(DEFINED NV1_ACTUATOR_ISOLATE)
+    if(NOT NV1_ACTUATOR_ISOLATE MATCHES "^[01]$")
+        message(FATAL_ERROR "NV1_ACTUATOR_ISOLATE must be 0 or 1")
+    endif()
+    add_compile_definitions(NV1_ACTUATOR_ISOLATE=${NV1_ACTUATOR_ISOLATE})
+endif()
 
 include_directories(application)
 include_directories(application/app_test)
@@ -133,6 +140,9 @@ add_executable(StandardRobotpp_master
         application/communication/pc_aim.c
         application/communication/pc_usb_link.c
         application/communication/pc_usb_link.h
+        application/communication/dc1.h
+        application/communication/dc1_protocol.c
+        application/communication/dc1_protocol.h
         application/communication/nv1_protocol.c
         application/communication/nv1_protocol.h
         application/communication/sp_vision_protocol.c

@@ -2,6 +2,7 @@
 #define DUAL_YAW_CAN_H
 
 #include "board_config.h"
+#include "dc1.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -24,11 +25,14 @@
 #define DUAL_YAW_STATE_IDX_BIG_YAW_FDB  1U  /* 下板大 Yaw 姿态反馈 (10 ms) */
 #define DUAL_YAW_STATE_IDX_REFEREE      2U  /* 裁判系统枪口热量与弹速反馈 (20 ms，错峰发送) */
 #define DUAL_YAW_STATE_IDX_READINESS    3U  /* 底盘初始化与传感器就绪标志 (20 ms，错峰发送) */
+#define DUAL_YAW_STATE_IDX_DECISION_REF_A 4U /* 决策裁判摘要 A: 比赛阶段/ID/剩余时间/血量 (100 ms，错峰) */
+#define DUAL_YAW_STATE_IDX_DECISION_REF_B 5U /* 决策裁判摘要 B: 弹量/热量余量/位图/控制度 (100 ms，错峰) */
 
 /* 上板 -> 下板 (DUAL_YAW_COMMAND_TYPE = 5) 帧索引定义 (0..7) */
 #define DUAL_YAW_CMD_IDX_NAVIGATION     0U  /* 底盘系平移/旋转速度目标 (10 ms) */
 #define DUAL_YAW_CMD_IDX_BIG_YAW        1U  /* 大 Yaw 航向角目标指令 (10 ms) */
 #define DUAL_YAW_CMD_IDX_UPPER_STATE    2U  /* 上板发射机构与自瞄状态同步 (20 ms，错峰发送) */
+#define DUAL_YAW_CMD_IDX_DECISION       3U  /* 上位机决策模式指令 (50 ms，错峰发送) */
 
 /* 分频调度周期与相位偏移（单位 ms，配合 2ms 任务节拍错开 CAN2 3 个硬件邮箱）：
  * - 高频运动控制帧 (index 0, 1): 10 ms 周期，相位 0 ms（同 tick 最多发 2 帧）
@@ -41,6 +45,11 @@
 #define DUAL_YAW_FAST_PHASE_MS          0U
 #define DUAL_YAW_SLOW_PHASE_MS          4U
 #define DUAL_YAW_READINESS_PHASE_MS     6U
+#define DUAL_YAW_DECISION_REF_PERIOD_MS 100U
+#define DUAL_YAW_DECISION_REF_A_PHASE_MS 16U
+#define DUAL_YAW_DECISION_REF_B_PHASE_MS 18U
+#define DUAL_YAW_DECISION_CMD_PERIOD_MS 50U
+#define DUAL_YAW_DECISION_CMD_PHASE_MS  16U
 #define DUAL_YAW_RC_PHASE_MS            2U
 
 /* 单次 2ms 调度周期内允许塞入 CAN2 发送邮箱的最大帧数（STM32 CAN 仅 3 个发送邮箱） */
@@ -114,6 +123,7 @@ typedef struct {
     float bullet_speed_m_s;
     uint8_t team_color; /* 0: 红, 1: 蓝, 2: 未知 */
     bool valid;
+    bool shooter_power_off; /* 0x0201 power_management_shooter_output == 0 (复活虚弱锁枪) */
     uint8_t seq;
     uint32_t received_ms;
 } BoardRefereeState_t;
@@ -129,6 +139,8 @@ enum {
 };
 typedef struct {
     uint8_t flags;
+    uint8_t cap_energy_pct; /* 0..100%，由 cap_energy_valid 标识有效性 */
+    bool cap_energy_valid;
     uint8_t seq;
     uint32_t received_ms;
 } BoardChassisReadiness_t;
@@ -183,6 +195,9 @@ bool BoardLinkUnpackChassisReadiness(const uint8_t data[8], BoardChassisReadines
 bool BoardLinkPackNavigation(const BoardNavigation_t *value, uint8_t data[8]);
 bool BoardLinkPackYawCommand(const BigYawCommand_t *value, uint8_t data[8]);
 bool BoardLinkPackUpperState(const BoardUpperState_t *value, uint8_t data[8]);
+bool BoardLinkPackDecisionRefA(const CanRefereePartA_t *value, uint8_t data[8]);
+bool BoardLinkPackDecisionRefB(const CanRefereePartB_t *value, uint8_t data[8]);
+bool BoardLinkPackDecisionCmd(const CanDecisionCmd_t *value, bool valid, uint8_t seq, uint8_t data[8]);
 
 bool BoardLinkUnpackStatus(const uint8_t data[8], BoardControlStatus_t *value);
 bool BoardLinkUnpackFeedback(const uint8_t data[8], BigYawFeedback_t *value);
@@ -190,6 +205,9 @@ bool BoardLinkUnpackRefereeState(const uint8_t data[8], BoardRefereeState_t *val
 bool BoardLinkUnpackNavigation(const uint8_t data[8], BoardNavigation_t *value);
 bool BoardLinkUnpackYawCommand(const uint8_t data[8], BigYawCommand_t *value);
 bool BoardLinkUnpackUpperState(const uint8_t data[8], BoardUpperState_t *value);
+bool BoardLinkUnpackDecisionRefA(const uint8_t data[8], CanRefereePartA_t *value);
+bool BoardLinkUnpackDecisionRefB(const uint8_t data[8], CanRefereePartB_t *value);
+bool BoardLinkUnpackDecisionCmd(const uint8_t data[8], CanDecisionCmd_t *value, bool *valid, uint8_t *seq);
 
 /*-------------------- 2. Publish (控制任务只写内存快照，不触碰CAN2) ------------*/
 void BoardLinkPublishStatus(const BoardControlStatus_t *value);
@@ -199,6 +217,8 @@ void BoardLinkPublishChassisReadiness(const BoardChassisReadiness_t *value);
 void BoardLinkPublishNavigation(const BoardNavigation_t *value);
 void BoardLinkPublishBigYawCommand(const BigYawCommand_t *value);
 void BoardLinkPublishUpperState(const BoardUpperState_t *value);
+void BoardLinkPublishDecisionReferee(const CanRefereePartA_t *part_a, const CanRefereePartB_t *part_b);
+void BoardLinkPublishDecisionCmd(const CanDecisionCmd_t *cmd, bool valid);
 
 /*-------------------- 3. SendLoop & HandleRx (唯一发送调度与中断接收) ----------*/
 /* 返回本轮实际写入 CAN2 发送邮箱的帧数，供调用方做邮箱限流判断 */
@@ -213,6 +233,8 @@ bool BoardLinkGetChassisReadiness(BoardChassisReadiness_t *out);
 bool BoardLinkGetNavigation(BoardNavigation_t *out);
 bool BoardLinkGetBigYawCommand(BigYawCommand_t *out);
 bool BoardLinkGetUpperState(BoardUpperState_t *out);
+bool BoardLinkGetDecisionReferee(CanRefereePartA_t *part_a, CanRefereePartB_t *part_b);
+bool BoardLinkGetDecisionCmd(CanDecisionCmd_t *cmd);
 bool BoardLinkPeerOnline(void);
 
 #endif /* DUAL_YAW_CAN_H */

@@ -563,7 +563,8 @@ void ShootHandleException(void)
     /* 未接裁判时保留遥控发射；上线后使用新鲜热量，掉线不沿用旧许可。 */
     SHOOT.runtime.heat_allowed =
         !SHOOT.runtime.referee_seen ||
-        (SHOOT.runtime.referee_online && SHOOT.runtime.heat_limit > 0U &&
+        (SHOOT.runtime.referee_online && !referee.shooter_power_off &&
+         SHOOT.runtime.heat_limit > 0U &&
          (uint32_t)SHOOT.runtime.heat + SHOOT_HEAT_REMAIN_VALUE <= SHOOT.runtime.heat_limit);
 
     if (!remote_interlock_ok || !motors_online || !BoardLinkPeerOnline()) {

@@ -19,33 +19,52 @@ static bool status_seen;
 static bool feedback_seen;
 static bool referee_published;
 static bool readiness_published;
+static CanRefereePartA_t published_decision_ref_a;
+static CanRefereePartB_t published_decision_ref_b;
+static uint32_t decision_ref_ms;
+static bool decision_ref_published;
 
 static BoardControlStatus_t received_status;
 static BigYawFeedback_t received_feedback;
 static BoardRefereeState_t received_referee;
 static BoardChassisReadiness_t received_readiness;
+static CanRefereePartA_t received_decision_ref_a;
+static CanRefereePartB_t received_decision_ref_b;
+static uint32_t received_decision_ref_a_ms;
+static uint32_t received_decision_ref_b_ms;
 static bool received_status_seen;
 static bool received_feedback_seen;
 static bool received_referee_seen;
 static bool received_readiness_seen;
+static bool received_decision_ref_a_seen;
+static bool received_decision_ref_b_seen;
 
 /*-------------------- 上板 -> 下板 (type = 5) 静态快照 --------------------*/
 static BoardNavigation_t published_navigation;
 static BigYawCommand_t published_command;
 static BoardUpperState_t published_upper_state;
+static CanDecisionCmd_t published_decision_cmd;
+static bool published_decision_cmd_valid;
 static uint32_t navigation_ms;
 static uint32_t command_ms;
 static uint32_t upper_state_ms;
+static uint32_t decision_cmd_ms;
 static bool navigation_published;
 static bool command_published;
 static bool upper_state_published;
+static bool decision_cmd_published;
 
 static BoardNavigation_t received_navigation;
 static BigYawCommand_t received_command;
 static BoardUpperState_t received_upper_state;
+static CanDecisionCmd_t received_decision_cmd;
+static bool received_decision_cmd_valid;
+static uint32_t received_decision_cmd_ms;
+static uint8_t received_decision_cmd_seq;
 static bool navigation_seen;
 static bool command_seen;
 static bool upper_state_seen;
+static bool decision_cmd_seen;
 
 /* Preserve the caller's interrupt state while copying task/ISR shared data. */
 static void CopySnapshot(void *out, const void *source, size_t size)
@@ -169,7 +188,8 @@ bool BoardLinkPackRefereeState(const BoardRefereeState_t *value, uint8_t data[8]
         !PutScaled(data + 2, value->shooter_heat_limit, DUAL_YAW_HEAT_SCALE) ||
         !PutScaled(data + 4, value->bullet_speed_m_s, DUAL_YAW_BULLET_SPEED_SCALE)) return false;
     data[6] = DUAL_YAW_WIRE_V2 | (value->valid ? 1U : 0U) |
-              (uint8_t)((value->team_color & 3U) << 1);
+              (uint8_t)((value->team_color & 3U) << 1) |
+              (value->shooter_power_off ? 0x08U : 0U);
     data[7] = value->seq;
     return true;
 }
@@ -177,8 +197,10 @@ bool BoardLinkPackRefereeState(const BoardRefereeState_t *value, uint8_t data[8]
 bool BoardLinkPackChassisReadiness(const BoardChassisReadiness_t *value, uint8_t data[8])
 {
     if (value == NULL || data == NULL || (value->flags & ~31U)) return false;
+    if (value->cap_energy_valid && value->cap_energy_pct > 100U) return false;
 
     memset(data, 0, 8);
+    data[0] = value->cap_energy_valid ? (uint8_t)(value->cap_energy_pct + 1U) : 0U;
     data[6] = DUAL_YAW_WIRE_V2 | value->flags;
     data[7] = value->seq;
     return true;
@@ -187,10 +209,12 @@ bool BoardLinkPackChassisReadiness(const BoardChassisReadiness_t *value, uint8_t
 bool BoardLinkUnpackChassisReadiness(const uint8_t data[8], BoardChassisReadiness_t *value)
 {
     if (data == NULL || value == NULL || !(data[6] & DUAL_YAW_WIRE_V2) ||
-        (data[6] & ~(DUAL_YAW_WIRE_V2 | 31U))) return false;
+        (data[6] & ~(DUAL_YAW_WIRE_V2 | 31U)) || data[0] > 101U) return false;
 
     BoardChassisReadiness_t next = {
         .flags = data[6] & 31U,
+        .cap_energy_pct = data[0] > 0U ? (uint8_t)(data[0] - 1U) : 0U,
+        .cap_energy_valid = data[0] > 0U,
         .seq = data[7]
     };
     *value = next;
@@ -200,7 +224,7 @@ bool BoardLinkUnpackChassisReadiness(const uint8_t data[8], BoardChassisReadines
 bool BoardLinkUnpackRefereeState(const uint8_t data[8], BoardRefereeState_t *value)
 {
     if (data == NULL || value == NULL || !(data[6] & DUAL_YAW_WIRE_V2) ||
-        (data[6] & ~0x87U)) return false;
+        (data[6] & ~0x8FU)) return false;
 
     BoardRefereeState_t next = {
         .shooter_heat = GetScaled(data, DUAL_YAW_HEAT_SCALE),
@@ -208,6 +232,7 @@ bool BoardLinkUnpackRefereeState(const uint8_t data[8], BoardRefereeState_t *val
         .bullet_speed_m_s = GetScaled(data + 4, DUAL_YAW_BULLET_SPEED_SCALE),
         .valid = (data[6] & 1U) != 0U,
         .team_color = (data[6] >> 1) & 3U,
+        .shooter_power_off = (data[6] & 0x08U) != 0U,
         .seq = data[7]
     };
     if (next.team_color > 2U || next.shooter_heat < 0.0f ||
@@ -312,6 +337,87 @@ bool BoardLinkUnpackUpperState(const uint8_t data[8], BoardUpperState_t *value)
     return true;
 }
 
+bool BoardLinkPackDecisionRefA(const CanRefereePartA_t *value, uint8_t data[8])
+{
+    if (value == NULL || data == NULL) return false;
+    data[0] = value->game_progress;
+    data[1] = value->robot_id;
+    dc1_write_u16_le(data + 2, value->stage_remain_time);
+    dc1_write_u16_le(data + 4, value->current_hp);
+    dc1_write_u16_le(data + 6, value->maximum_hp);
+    return true;
+}
+
+bool BoardLinkUnpackDecisionRefA(const uint8_t data[8], CanRefereePartA_t *value)
+{
+    if (data == NULL || value == NULL) return false;
+    value->game_progress = data[0];
+    value->robot_id = data[1];
+    value->stage_remain_time = dc1_read_u16_le(data + 2);
+    value->current_hp = dc1_read_u16_le(data + 4);
+    value->maximum_hp = dc1_read_u16_le(data + 6);
+    return true;
+}
+
+bool BoardLinkPackDecisionRefB(const CanRefereePartB_t *value, uint8_t data[8])
+{
+    if (value == NULL || data == NULL || (value->status_bits & DC1_STATUS_RESERVED_MASK) != 0U)
+        return false;
+    dc1_write_u16_le(data, value->allowance_17mm);
+    dc1_write_u16_le(data + 2, value->shooter_heat_margin);
+    dc1_write_u16_le(data + 4, value->status_bits);
+    dc1_write_u16_le(data + 6, value->control_degree_self);
+    return true;
+}
+
+bool BoardLinkUnpackDecisionRefB(const uint8_t data[8], CanRefereePartB_t *value)
+{
+    if (data == NULL || value == NULL) return false;
+    const uint16_t status_bits = dc1_read_u16_le(data + 4);
+    if ((status_bits & DC1_STATUS_RESERVED_MASK) != 0U) return false;
+    value->allowance_17mm = dc1_read_u16_le(data);
+    value->shooter_heat_margin = dc1_read_u16_le(data + 2);
+    value->status_bits = status_bits;
+    value->control_degree_self = dc1_read_u16_le(data + 6);
+    return true;
+}
+
+bool BoardLinkPackDecisionCmd(const CanDecisionCmd_t *value, bool valid, uint8_t seq, uint8_t data[8])
+{
+    if (value == NULL || data == NULL) return false;
+    if (value->chassis_mode > DC1_CHASSIS_SPIN || value->decision_state > DC1_STATE_GO_HOME ||
+        value->spin_vel_mrad_s < -DC1_SPIN_VEL_MAX_MRAD_S ||
+        value->spin_vel_mrad_s > DC1_SPIN_VEL_MAX_MRAD_S)
+        return false;
+    memset(data, 0, 8);
+    data[0] = value->chassis_mode;
+    dc1_write_i16_le(data + 1, value->spin_vel_mrad_s);
+    data[3] = value->decision_state;
+    data[6] = DUAL_YAW_WIRE_V2 | (valid ? 1U : 0U);
+    data[7] = seq;
+    return true;
+}
+
+bool BoardLinkUnpackDecisionCmd(const uint8_t data[8], CanDecisionCmd_t *value, bool *valid, uint8_t *seq)
+{
+    if (data == NULL || value == NULL || valid == NULL || seq == NULL ||
+        data[4] != 0U || data[5] != 0U ||
+        !(data[6] & DUAL_YAW_WIRE_V2) || (data[6] & ~0x81U))
+        return false;
+    const uint8_t chassis_mode = data[0];
+    const int16_t spin_vel = dc1_read_i16_le(data + 1);
+    const uint8_t state = data[3];
+    if (chassis_mode > DC1_CHASSIS_SPIN || state > DC1_STATE_GO_HOME ||
+        spin_vel < -DC1_SPIN_VEL_MAX_MRAD_S || spin_vel > DC1_SPIN_VEL_MAX_MRAD_S)
+        return false;
+    value->chassis_mode = chassis_mode;
+    value->spin_vel_mrad_s = spin_vel;
+    value->decision_state = state;
+    *valid = (data[6] & 1U) != 0U;
+    *seq = data[7];
+    return true;
+}
+
 /*=============================================================================
  * 2. Publish: 控制/状态任务只写本地快照，绝不直接调用 CAN_SendTxMessage
  *============================================================================*/
@@ -396,6 +502,32 @@ void BoardLinkPublishUpperState(const BoardUpperState_t *value)
     published_upper_state = *value;
     upper_state_ms = HAL_GetTick();
     upper_state_published = true;
+    __set_PRIMASK(mask);
+}
+
+void BoardLinkPublishDecisionReferee(const CanRefereePartA_t *part_a, const CanRefereePartB_t *part_b)
+{
+    if (part_a == NULL || part_b == NULL || ROBOT_BOARD_ROLE != BOARD_ROLE_CHASSIS) return;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    published_decision_ref_a = *part_a;
+    published_decision_ref_b = *part_b;
+    decision_ref_ms = HAL_GetTick();
+    decision_ref_published = true;
+    __set_PRIMASK(mask);
+}
+
+void BoardLinkPublishDecisionCmd(const CanDecisionCmd_t *cmd, bool valid)
+{
+    if (cmd == NULL || ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL) return;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    published_decision_cmd = *cmd;
+    published_decision_cmd_valid = valid;
+    decision_cmd_ms = HAL_GetTick();
+    decision_cmd_published = true;
     __set_PRIMASK(mask);
 }
 
@@ -581,6 +713,68 @@ static bool SendLowerReadinessFrame(uint32_t now)
     return true;
 }
 
+static bool SendUpperDecisionCmdFrame(uint32_t now)
+{
+    static uint8_t decision_seq;
+    CanDecisionCmd_t cmd;
+    bool valid;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    cmd = published_decision_cmd;
+    valid = decision_cmd_published && published_decision_cmd_valid &&
+            !SnapshotTimedOut(now, decision_cmd_ms);
+    if (!valid) memset(&cmd, 0, sizeof(cmd));
+    __set_PRIMASK(mask);
+
+    uint8_t data[8];
+    if (!BoardLinkPackDecisionCmd(&cmd, valid, decision_seq, data)) {
+        memset(data, 0, 8);
+        data[6] = DUAL_YAW_WIRE_V2;
+        data[7] = decision_seq;
+    }
+    if (!SendPacket(DUAL_YAW_COMMAND_TYPE, DUAL_YAW_CMD_IDX_DECISION, data)) return false;
+    decision_seq++;
+    return true;
+}
+
+static bool SendLowerDecisionRefAFrame(uint32_t now)
+{
+    CanRefereePartA_t part_a;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    part_a = published_decision_ref_a;
+    if (!decision_ref_published || SnapshotTimedOut(now, decision_ref_ms))
+        memset(&part_a, 0, sizeof(part_a));
+    __set_PRIMASK(mask);
+
+    uint8_t data[8];
+    (void)BoardLinkPackDecisionRefA(&part_a, data);
+    return SendPacket(DUAL_YAW_STATE_TYPE, DUAL_YAW_STATE_IDX_DECISION_REF_A, data);
+}
+
+static bool SendLowerDecisionRefBFrame(uint32_t now)
+{
+    CanRefereePartB_t part_b;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    part_b = published_decision_ref_b;
+    if (!decision_ref_published || SnapshotTimedOut(now, decision_ref_ms)) {
+        memset(&part_b, 0, sizeof(part_b));
+        part_b.control_degree_self = DC1_CONTROL_DEGREE_UNKNOWN;
+    }
+    __set_PRIMASK(mask);
+
+    uint8_t data[8];
+    if (!BoardLinkPackDecisionRefB(&part_b, data)) {
+        memset(data, 0, 8);
+        dc1_write_u16_le(data + 6, DC1_CONTROL_DEGREE_UNKNOWN);
+    }
+    return SendPacket(DUAL_YAW_STATE_TYPE, DUAL_YAW_STATE_IDX_DECISION_REF_B, data);
+}
+
 /* 借鉴 Uart2CheckDurationAndSend 的分频错峰调度器 */
 static uint8_t RunStaggeredSchedule(
     BoardTxScheduleSlot_t *slots, size_t slot_count, uint32_t now)
@@ -617,6 +811,8 @@ uint8_t BoardLinkSendLoop(void)
         { DUAL_YAW_FAST_PERIOD_MS, DUAL_YAW_FAST_PHASE_MS, 0U, false, SendUpperNavigationFrame },
         /* 低频扩展状态帧 (index = 2)：20 ms 周期，相位 4 ms（与 index 0 错峰） */
         { DUAL_YAW_SLOW_PERIOD_MS, DUAL_YAW_SLOW_PHASE_MS, 0U, false, SendUpperStateFrame },
+        /* 决策模式帧 (index = 3)：50 ms 周期，相位 16 ms（避免干扰既有槽位） */
+        { DUAL_YAW_DECISION_CMD_PERIOD_MS, DUAL_YAW_DECISION_CMD_PHASE_MS, 0U, false, SendUpperDecisionCmdFrame },
     };
 
     static BoardTxScheduleSlot_t lower_slots[] = {
@@ -628,6 +824,9 @@ uint8_t BoardLinkSendLoop(void)
         { DUAL_YAW_SLOW_PERIOD_MS, DUAL_YAW_SLOW_PHASE_MS, 0U, false, SendLowerRefereeFrame },
         /* 底盘就绪帧 (index = 3)：20 ms 周期，相位 6 ms，与 index 0/1/2 错峰 */
         { DUAL_YAW_SLOW_PERIOD_MS, DUAL_YAW_READINESS_PHASE_MS, 0U, false, SendLowerReadinessFrame },
+        /* 决策裁判摘要 A/B (index = 4, 5)：100 ms 周期，相位 16/18 ms（与既有槽位错峰） */
+        { DUAL_YAW_DECISION_REF_PERIOD_MS, DUAL_YAW_DECISION_REF_A_PHASE_MS, 0U, false, SendLowerDecisionRefAFrame },
+        { DUAL_YAW_DECISION_REF_PERIOD_MS, DUAL_YAW_DECISION_REF_B_PHASE_MS, 0U, false, SendLowerDecisionRefBFrame },
     };
 
     const uint32_t now = HAL_GetTick();
@@ -700,6 +899,22 @@ static bool ReceiveLowerState(uint16_t std_id, const uint8_t data[8], uint32_t n
             received_referee_seen = true;
             return true;
         }
+        case DUAL_YAW_STATE_IDX_DECISION_REF_A: {
+            CanRefereePartA_t next;
+            if (!BoardLinkUnpackDecisionRefA(data, &next)) return true;
+            received_decision_ref_a = next;
+            received_decision_ref_a_ms = now;
+            received_decision_ref_a_seen = true;
+            return true;
+        }
+        case DUAL_YAW_STATE_IDX_DECISION_REF_B: {
+            CanRefereePartB_t next;
+            if (!BoardLinkUnpackDecisionRefB(data, &next)) return true;
+            received_decision_ref_b = next;
+            received_decision_ref_b_ms = now;
+            received_decision_ref_b_seen = true;
+            return true;
+        }
         default:
             return false;
     }
@@ -742,6 +957,20 @@ static bool ReceiveUpperCommand(uint16_t std_id, const uint8_t data[8], uint32_t
             next.received_ms = now;
             received_upper_state = next;
             upper_state_seen = true;
+            return true;
+        }
+        case DUAL_YAW_CMD_IDX_DECISION: {
+            CanDecisionCmd_t next;
+            bool valid = false;
+            uint8_t seq = 0U;
+            if (!BoardLinkUnpackDecisionCmd(data, &next, &valid, &seq) ||
+                !SequenceFresh(seq, received_decision_cmd_seq, received_decision_cmd_ms,
+                               decision_cmd_seen, now)) return true;
+            received_decision_cmd = next;
+            received_decision_cmd_valid = valid;
+            received_decision_cmd_ms = now;
+            received_decision_cmd_seq = seq;
+            decision_cmd_seen = true;
             return true;
         }
         default:
@@ -846,6 +1075,54 @@ bool BoardLinkGetRefereeState(BoardRefereeState_t *out)
         memset(out, 0, sizeof(*out));
         return false;
     }
+    return true;
+}
+
+bool BoardLinkGetDecisionReferee(CanRefereePartA_t *part_a, CanRefereePartB_t *part_b)
+{
+    if (part_a == NULL || part_b == NULL) return false;
+    memset(part_a, 0, sizeof(*part_a));
+    memset(part_b, 0, sizeof(*part_b));
+    part_b->control_degree_self = DC1_CONTROL_DEGREE_UNKNOWN;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    const bool seen_a = received_decision_ref_a_seen;
+    const bool seen_b = received_decision_ref_b_seen;
+    const uint32_t ms_a = received_decision_ref_a_ms;
+    const uint32_t ms_b = received_decision_ref_b_ms;
+    const CanRefereePartA_t a = received_decision_ref_a;
+    const CanRefereePartB_t b = received_decision_ref_b;
+    __set_PRIMASK(mask);
+
+    const uint32_t now = HAL_GetTick();
+    if (ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL || !seen_a || !seen_b ||
+        SnapshotTimedOut(now, ms_a) || SnapshotTimedOut(now, ms_b)) {
+        return false;
+    }
+    *part_a = a;
+    *part_b = b;
+    return true;
+}
+
+bool BoardLinkGetDecisionCmd(CanDecisionCmd_t *cmd)
+{
+    if (cmd == NULL) return false;
+    memset(cmd, 0, sizeof(*cmd));
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    const bool seen = decision_cmd_seen;
+    const bool valid = received_decision_cmd_valid;
+    const uint32_t ms = received_decision_cmd_ms;
+    const CanDecisionCmd_t local = received_decision_cmd;
+    __set_PRIMASK(mask);
+
+    if (ROBOT_BOARD_ROLE != BOARD_ROLE_CHASSIS || !seen || !valid ||
+        SnapshotTimedOut(HAL_GetTick(), ms)) {
+        return false;
+    }
+    *cmd = local;
     return true;
 }
 

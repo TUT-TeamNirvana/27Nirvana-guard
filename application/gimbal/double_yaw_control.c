@@ -753,8 +753,9 @@ static float SpinWaveTarget(float phase_rad)
                  CHASSIS_SPIN_WZ_MIN, CHASSIS_SPIN_WZ_MAX);
 }
 
-static float UpdateSpinYawRate(bool active, float desired_non_spin,
-                               float dt_s, bool force_stop)
+static float UpdateSpinYawRateWithTarget(bool active, float desired_non_spin,
+                                         float dt_s, bool force_stop,
+                                         bool override_spin, float override_wz_rad_s)
 {
     if (force_stop || !isfinite(dt_s) || dt_s <= 0.0f ||
         !isfinite(desired_non_spin)) {
@@ -786,15 +787,30 @@ static float UpdateSpinYawRate(bool active, float desired_non_spin,
         spin_slew = CHASSIS_BOOST_SPIN_SLEW_RATE;
     }
 
-    float spin_target = CHASSIS_SPIN_WAVE_ENABLE
-        ? SpinWaveTarget(double_yaw.spin_phase_rad)
-        : spin_base_wz;
-    if (active && !CHASSIS_SPIN_WAVE_ENABLE && spin_move_full > 1e-3f) {
-        /* 边转边走时按平移速度动态让出小陀螺转速，腾出轮速与功率余量。 */
-        const float move_speed = hypotf(
-            double_yaw.navigation.vx_m_s, double_yaw.navigation.vy_m_s);
-        const float ratio = Clamp(move_speed / spin_move_full, 0.0f, 1.0f);
-        spin_target = spin_base_wz - ratio * (spin_base_wz - spin_move_wz);
+    float spin_target;
+    if (override_spin) {
+        /* 决策指定有符号小陀螺转速：按当前功率挡位与平移让速上限双向限幅后统一走斜率规划，
+         * 保证正/反（CW/CCW）旋转均平滑无锯齿且不绕过 spin_slew。 */
+        float cap_wz = spin_base_wz;
+        if (spin_move_full > 1e-3f) {
+            const float move_speed = hypotf(
+                double_yaw.navigation.vx_m_s, double_yaw.navigation.vy_m_s);
+            const float ratio = Clamp(move_speed / spin_move_full, 0.0f, 1.0f);
+            cap_wz = spin_base_wz - ratio * (spin_base_wz - spin_move_wz);
+        }
+        const float req_wz = isfinite(override_wz_rad_s) ? override_wz_rad_s : 0.0f;
+        spin_target = Clamp(req_wz, -cap_wz, cap_wz);
+    } else {
+        spin_target = CHASSIS_SPIN_WAVE_ENABLE
+            ? SpinWaveTarget(double_yaw.spin_phase_rad)
+            : spin_base_wz;
+        if (active && !CHASSIS_SPIN_WAVE_ENABLE && spin_move_full > 1e-3f) {
+            /* 边转边走时按平移速度动态让出小陀螺转速，腾出轮速与功率余量。 */
+            const float move_speed = hypotf(
+                double_yaw.navigation.vx_m_s, double_yaw.navigation.vy_m_s);
+            const float ratio = Clamp(move_speed / spin_move_full, 0.0f, 1.0f);
+            spin_target = spin_base_wz - ratio * (spin_base_wz - spin_move_wz);
+        }
     }
     const float desired = active ? spin_target : desired_non_spin;
     const float max_step = spin_slew * dt_s;
@@ -807,13 +823,20 @@ static float UpdateSpinYawRate(bool active, float desired_non_spin,
     }
 
     double_yaw.spin_wave_active = active;
-    if (active && CHASSIS_SPIN_WAVE_ENABLE) {
+    if (active && !override_spin && CHASSIS_SPIN_WAVE_ENABLE) {
         double_yaw.spin_phase_rad = WrapAngle(double_yaw.spin_phase_rad +
             (2.0f * DOUBLE_YAW_PI / CHASSIS_SPIN_PERIOD_S) * dt_s);
     } else if (!active && !double_yaw.spin_profile_engaged) {
         double_yaw.spin_phase_rad = -0.5f * DOUBLE_YAW_PI;
     }
     return double_yaw.spin_wz_output_rad_s;
+}
+
+static float UpdateSpinYawRate(bool active, float desired_non_spin,
+                               float dt_s, bool force_stop)
+{
+    return UpdateSpinYawRateWithTarget(active, desired_non_spin, dt_s, force_stop,
+                                       false, 0.0f);
 }
 
 #if PC_LINK_ENABLE
@@ -1148,7 +1171,12 @@ static bool VisionAuthorized(void)
 
 static bool HoldNavigationOnLinkGlitch(void)
 {
-    if (!double_yaw.held_nav_valid || !double_yaw.rc_online ||
+    const bool nav_source_ok = double_yaw.rc_online
+#if PC_LINK_ENABLE && !VISION_REMOTE_INTERLOCK_ENABLE
+        || double_yaw.pc.dc1_valid
+#endif
+        ;
+    if (!double_yaw.held_nav_valid || !nav_source_ok ||
         double_yaw.motor.offline || !double_yaw.timing_ok) return false;
     if ((uint32_t)(double_yaw.now - double_yaw.held_nav_ms) >= DOUBLE_YAW_NAV_HOLD_MS) {
         double_yaw.held_nav_valid = false;
@@ -1168,6 +1196,9 @@ static bool HoldNavigationOnLinkGlitch(void)
 
 static void UpdateRemoteNavigation(void)
 {
+#if PC_LINK_ENABLE
+    static bool prev_dc1_active = false;
+#endif
     memset(&double_yaw.navigation, 0, sizeof(double_yaw.navigation));
 #if PC_LINK_ENABLE
     double_yaw.nv1_authorized = false;
@@ -1178,23 +1209,42 @@ static void UpdateRemoteNavigation(void)
     double_yaw.nv1_base_vx = 0.0f;
     double_yaw.nv1_base_vy = 0.0f;
 #endif
-    if (!RcInputEnabled()) {
-        /* 初始化未完成：遥感与键鼠全部屏蔽，导航置无效，底盘保持不动。 */
+#if PC_LINK_ENABLE && !VISION_REMOTE_INTERLOCK_ENABLE
+    /* 赛场无遥控自主模式：仅在关闭遥控联锁、启用 PC 链路且 DC1 有效时放行自主导航。 */
+    const bool auto_no_rc = !double_yaw.rc_online && double_yaw.pc.dc1_valid;
+#else
+    const bool auto_no_rc = false;
+#endif
+    if (!double_yaw.init_complete || (!double_yaw.rc_online && !auto_no_rc)) {
+        /* 初始化未完成或无可用控制源：屏蔽输出并保持底盘静止。 */
+#if PC_LINK_ENABLE
+        if (prev_dc1_active) {
+            double_yaw.cap_boost_enabled = false;
+            prev_dc1_active = false;
+        }
+#endif
         double_yaw.held_nav_valid = false;
         (void)UpdateSpinYawRate(false, 0.0f, double_yaw.dt, true);
         return;
     }
-    if (!double_yaw.rc_online || double_yaw.motor.offline || !double_yaw.timing_ok ||
+    if (double_yaw.motor.offline || !double_yaw.timing_ok ||
         (DOUBLE_YAW_REQUIRE_PEER && !double_yaw.status.seen)) {
         if (HoldNavigationOnLinkGlitch()) return;
+#if PC_LINK_ENABLE
+        if (prev_dc1_active) {
+            double_yaw.cap_boost_enabled = false;
+            prev_dc1_active = false;
+        }
+#endif
         double_yaw.held_nav_valid = false;
         (void)UpdateSpinYawRate(false, 0.0f, double_yaw.dt, true);
         return;
     }
 
-    const uint16_t right_switch = double_yaw.rc.rc.s[RC_SW_RIGHT];
-    const bool keyboard = KeyboardEntryActive();
-    const bool key_c = (double_yaw.rc.key.v & KEY_PRESSED_OFFSET_C) != 0U;
+    const bool rc_live = double_yaw.rc_online;
+    const uint16_t right_switch = rc_live ? double_yaw.rc.rc.s[RC_SW_RIGHT] : RC_SW_MID;
+    const bool keyboard = rc_live && KeyboardEntryActive();
+    const bool key_c = rc_live && ((double_yaw.rc.key.v & KEY_PRESSED_OFFSET_C) != 0U);
     const bool cap_recharge =
         (double_yaw.chassis_ready_flags & CHASSIS_READY_CAP_RECHARGE) != 0U;
     const bool cap_boost_ok =
@@ -1202,10 +1252,33 @@ static void UpdateRemoteNavigation(void)
         (double_yaw.chassis_ready_flags & CHASSIS_READY_CAP_BOOST_OK) != 0U;
     double_yaw.cap_boost_enabled = UpdateCapBoostFlag(
         double_yaw.cap_boost_enabled, key_c, &double_yaw.prev_key_c_pressed, cap_boost_ok);
+#if PC_LINK_ENABLE
+    const bool dc1_active = double_yaw.pc.dc1_valid && VisionAuthorized();
+    if (dc1_active) {
+        double_yaw.cap_boost_enabled =
+            (double_yaw.pc.dc1.cap_boost_req != 0U) && cap_boost_ok;
+    } else if (prev_dc1_active) {
+        /* 仅在 DC1 由活跃退回非活跃时清除爆发标志，避免覆盖人工 C 键锁存。 */
+        double_yaw.cap_boost_enabled = false;
+    }
+    prev_dc1_active = dc1_active;
+#else
+    const bool dc1_active = false;
+    (void)dc1_active;
+#endif
     double_yaw.power_tier = ResolveChassisPowerTier(
         double_yaw.cap_boost_enabled, cap_recharge);
 
-    const bool spin_requested = !keyboard && switch_is_up(right_switch);
+    bool spin_requested = rc_live && !keyboard && switch_is_up(right_switch);
+#if PC_LINK_ENABLE
+    const bool dc1_lock = dc1_active && (double_yaw.pc.dc1.chassis_mode == DC1_CHASSIS_LOCK);
+    const bool dc1_spin = dc1_active && (double_yaw.pc.dc1.chassis_mode == DC1_CHASSIS_SPIN);
+    if (dc1_active) spin_requested = dc1_spin;
+#else
+    const bool dc1_lock = false;
+    const bool dc1_spin = false;
+    (void)dc1_spin;
+#endif
     float active_speed_max = spin_requested ? CHASSIS_NORMAL_SPIN_MAX_SPEED : CHASSIS_NORMAL_RC_MAX_SPEED;
     if (double_yaw.power_tier == CHASSIS_POWER_TIER_RECHARGE) {
         active_speed_max = spin_requested ? CHASSIS_RECHARGE_SPIN_MAX_SPEED : CHASSIS_RECHARGE_RC_MAX_SPEED;
@@ -1216,8 +1289,8 @@ static void UpdateRemoteNavigation(void)
     double_yaw.navigation.mode = BOARD_MODE_NORMAL;
     double_yaw.navigation.valid = true;
 
-    float vx_small = RemoteAxis(RC_CH_LEFT_VERTICAL);
-    float vy_small = -RemoteAxis(RC_CH_LEFT_HORIZONTAL);
+    float vx_small = rc_live ? RemoteAxis(RC_CH_LEFT_VERTICAL) : 0.0f;
+    float vy_small = rc_live ? -RemoteAxis(RC_CH_LEFT_HORIZONTAL) : 0.0f;
     if (keyboard_blocked) {
         vx_small = 0.0f;
         vy_small = 0.0f;
@@ -1252,7 +1325,60 @@ static void UpdateRemoteNavigation(void)
     const float s = sinf(small_yaw_to_body);
     double_yaw.navigation.vx_m_s = c * vx_small - s * vy_small;
     double_yaw.navigation.vy_m_s = s * vx_small + c * vy_small;
-    if (!keyboard && switch_is_up(right_switch)) {
+
+#if PC_LINK_ENABLE
+    /* NV1 导航平移接入（置于 UpdateSpinYawRate 之前，确保功率挡位限速与小陀螺平移让速生效）：
+     * - 雷达随动大 Yaw 平台，相对底盘角 theta = big_yaw.debug.relative_angle_rad（俯视逆时针为正）。
+     * - 仅在非 DC1_CHASSIS_LOCK、视觉授权且人工平移摇杆/WASD 为零且双时钟有效时生效。
+     * - 速度按当前功率挡位 active_speed_max 限幅；失效时立即撤销不沿用旧目标。 */
+    if (!dc1_lock) {
+        const bool manual_translating =
+            fabsf(vx_small) > 1e-4f || fabsf(vy_small) > 1e-4f;
+        const bool nav_authorized =
+            VisionAuthorized() && !manual_translating &&
+            big_yaw.debug.ready && isfinite(big_yaw.debug.relative_angle_rad);
+        double_yaw.nv1_authorized = nav_authorized;
+
+        float nv_vx = 0.0f, nv_vy = 0.0f;
+        const bool nv_valid = (PcUsbReadNavVelocity(&nv_vx, &nv_vy) != 0);
+        if (nav_authorized && nv_valid) {
+            const float theta = big_yaw.debug.relative_angle_rad;
+            float vx_b = 0.0f, vy_b = 0.0f;
+            if (nv1_gimbal_to_base(theta, nv_vx, nv_vy, &vx_b, &vy_b)) {
+                const float nav_speed = hypotf(vx_b, vy_b);
+                if (nav_speed > active_speed_max && nav_speed > 1e-6f) {
+                    const float scale = active_speed_max / nav_speed;
+                    vx_b *= scale;
+                    vy_b *= scale;
+                }
+                double_yaw.nv1_active = true;
+                double_yaw.nv1_theta_rad = theta;
+                double_yaw.nv1_gimbal_vx = nv_vx;
+                double_yaw.nv1_gimbal_vy = nv_vy;
+                double_yaw.nv1_base_vx = vx_b;
+                double_yaw.nv1_base_vy = vy_b;
+#if !NV1_ACTUATOR_ISOLATE
+                double_yaw.navigation.vx_m_s = vx_b;
+                double_yaw.navigation.vy_m_s = vy_b;
+#endif
+            }
+        }
+    }
+#endif
+
+    if (dc1_lock) {
+        double_yaw.navigation.mode = BOARD_MODE_NORMAL;
+        double_yaw.navigation.vx_m_s = 0.0f;
+        double_yaw.navigation.vy_m_s = 0.0f;
+        double_yaw.navigation.valid = true;
+        double_yaw.held_nav_valid = false;
+        /* 锁车通过 spin_slew 平滑减速小陀螺，避免 force_stop 一步跳零产生力矩冲击。 */
+        double_yaw.navigation.wz_rad_s = UpdateSpinYawRate(
+            false, 0.0f, double_yaw.dt, false);
+        return;
+    }
+
+    if (spin_requested) {
         double_yaw.navigation.mode = BOARD_MODE_SPIN;
         if (!(double_yaw.feedback.flags & DOUBLE_YAW_RATE_VALID) ||
             (double_yaw.feedback.flags & BIG_YAW_RATE_DEGRADED)) {
@@ -1262,8 +1388,19 @@ static void UpdateRemoteNavigation(void)
             (void)UpdateSpinYawRate(false, 0.0f, double_yaw.dt, true);
             return;
         }
+#if PC_LINK_ENABLE
+        if (dc1_spin) {
+            double_yaw.navigation.wz_rad_s = UpdateSpinYawRateWithTarget(
+                true, 0.0f, double_yaw.dt, false, true,
+                (float)double_yaw.pc.dc1.spin_vel_mrad_s * 0.001f);
+        } else {
+            double_yaw.navigation.wz_rad_s = UpdateSpinYawRate(
+                true, 0.0f, double_yaw.dt, false);
+        }
+#else
         double_yaw.navigation.wz_rad_s = UpdateSpinYawRate(
             true, 0.0f, double_yaw.dt, false);
+#endif
         double_yaw.held_nav = double_yaw.navigation;
         double_yaw.held_nav_ms = double_yaw.now;
         double_yaw.held_nav_valid = true;
@@ -1277,44 +1414,6 @@ static void UpdateRemoteNavigation(void)
             double_yaw.spin_wz_output_rad_s = double_yaw.navigation.wz_rad_s;
         }
     }
-
-#if PC_LINK_ENABLE
-    /* NV1 导航平移接入：
-     * - 雷达随动大 Yaw 平台，相对底盘角 theta = big_yaw.debug.relative_angle_rad（俯视逆时针为正）。
-     * - 仅在电控允许（非急停 + 视觉授权档 + 人工平移摇杆/WASD 为零）且双时钟有效时生效。
-     * - 仅更新平移 (vx, vy)，不改变云台、小陀螺 wz、射击或遥控模式；失效时立即撤销不沿用旧目标。 */
-    const bool manual_translating =
-        fabsf(vx_small) > 1e-4f || fabsf(vy_small) > 1e-4f;
-    const bool nav_authorized =
-        VisionAuthorized() && !manual_translating &&
-        big_yaw.debug.ready && isfinite(big_yaw.debug.relative_angle_rad);
-    double_yaw.nv1_authorized = nav_authorized;
-
-    float nv_vx = 0.0f, nv_vy = 0.0f;
-    const bool nv_valid = (PcUsbReadNavVelocity(&nv_vx, &nv_vy) != 0);
-    if (nav_authorized && nv_valid) {
-        const float theta = big_yaw.debug.relative_angle_rad;
-        float vx_b = 0.0f, vy_b = 0.0f;
-        if (nv1_gimbal_to_base(theta, nv_vx, nv_vy, &vx_b, &vy_b)) {
-            const float nav_speed = hypotf(vx_b, vy_b);
-            if (nav_speed > DOUBLE_YAW_CHASSIS_RC_MAX_SPEED && nav_speed > 1e-6f) {
-                const float scale = DOUBLE_YAW_CHASSIS_RC_MAX_SPEED / nav_speed;
-                vx_b *= scale;
-                vy_b *= scale;
-            }
-            double_yaw.nv1_active = true;
-            double_yaw.nv1_theta_rad = theta;
-            double_yaw.nv1_gimbal_vx = nv_vx;
-            double_yaw.nv1_gimbal_vy = nv_vy;
-            double_yaw.nv1_base_vx = vx_b;
-            double_yaw.nv1_base_vy = vy_b;
-#if !NV1_ACTUATOR_ISOLATE
-            double_yaw.navigation.vx_m_s = vx_b;
-            double_yaw.navigation.vy_m_s = vy_b;
-#endif
-        }
-    }
-#endif
 }
 
 #if PC_LINK_ENABLE
@@ -1344,6 +1443,11 @@ static void PublishPcPose(void)
 static bool ApplyVisionCommand(void)
 {
     if (!VisionAuthorized() || !big_yaw.debug.ready) return false;
+    /* 决策下行云台模式为 IDLE 时抑制视觉自瞄接管，防止未开赛或禁射阶段误跟踪。 */
+    if (double_yaw.pc.dc1_valid &&
+        double_yaw.pc.dc1.gimbal_mode == DC1_GIMBAL_IDLE) {
+        return false;
+    }
     const SpVisionCommand *command = &double_yaw.pc.command;
     const bool aiming = double_yaw.pc.command_valid &&
         (command->mode == SP_VISION_AIM || command->mode == SP_VISION_AIM_FIRE);

@@ -41,7 +41,7 @@ static void DropBytes(Nv1Receiver *rx, size_t count)
     memmove(rx->buf, rx->buf + count, rx->used);
 }
 
-static void DrainNoisePrefix(Nv1Receiver *rx)
+static void DrainNoisePrefix(Nv1Receiver *rx, bool allow_dc1)
 {
     while (rx->used > 0U) {
         const uint8_t b0 = rx->buf[0];
@@ -54,6 +54,13 @@ static void DrainNoisePrefix(Nv1Receiver *rx)
         }
         if (b0 == NV1_HEAD_0) {
             if (rx->used >= 2U && rx->buf[1] != NV1_HEAD_1) {
+                DropBytes(rx, 1U);
+                continue;
+            }
+            break;
+        }
+        if (allow_dc1 && b0 == DC1_HEAD_0) {
+            if (rx->used >= 2U && rx->buf[1] != DC1_HEAD_1) {
                 DropBytes(rx, 1U);
                 continue;
             }
@@ -180,8 +187,8 @@ static int HandleNv1Frame(Nv1Receiver *rx, const uint8_t frame[NV1_FRAME_BYTES],
     return 1;
 }
 
-int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t received_us, uint64_t mono_us,
-             Nv1VisionHandler on_sp)
+int nv1_feed_with_dc1(Nv1Receiver *rx, uint8_t byte, uint64_t received_us, uint64_t mono_us,
+                      Nv1VisionHandler on_sp, Nv1DecisionHandler on_dc1)
 {
     if (rx == NULL) return -1;
     if (rx->used >= sizeof(rx->buf)) {
@@ -190,9 +197,10 @@ int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t received_us, uint64_t mono_
     rx->received_us[rx->used] = received_us;
     rx->buf[rx->used++] = byte;
 
+    const bool allow_dc1 = (on_dc1 != NULL);
     bool saw_error = false;
     while (rx->used > 0U) {
-        DrainNoisePrefix(rx);
+        DrainNoisePrefix(rx, allow_dc1);
         if (rx->used < 2U) return saw_error ? -1 : 0;
 
         if (rx->buf[0] == (uint8_t)'S' && rx->buf[1] == (uint8_t)'P') {
@@ -228,9 +236,32 @@ int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t received_us, uint64_t mono_
             return HandleNv1Frame(rx, nv_frame, end_us, mono_us);
         }
 
+        if (allow_dc1 && rx->buf[0] == DC1_HEAD_0 && rx->buf[1] == DC1_HEAD_1) {
+            if (rx->used < NV1_DC1_FRAME_BYTES) return saw_error ? -1 : 0;
+            if (!verify_CRC16_check_sum(rx->buf, NV1_DC1_FRAME_BYTES)) {
+                /* 隔离红线：DC1 坏帧只计数滑窗重同步，不撤销 NV1、不干扰自瞄。 */
+                ++rx->dc1_crc_errors;
+                DropBytes(rx, 1U);
+                saw_error = true;
+                continue;
+            }
+            uint8_t dc1_frame[NV1_DC1_FRAME_BYTES];
+            memcpy(dc1_frame, rx->buf, NV1_DC1_FRAME_BYTES);
+            DropBytes(rx, NV1_DC1_FRAME_BYTES);
+            ++rx->dc1_frames;
+            on_dc1(dc1_frame);
+            return 3;
+        }
+
         DropBytes(rx, 1U);
     }
     return saw_error ? -1 : 0;
+}
+
+int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t received_us, uint64_t mono_us,
+             Nv1VisionHandler on_sp)
+{
+    return nv1_feed_with_dc1(rx, byte, received_us, mono_us, on_sp, NULL);
 }
 
 int nv1_velocity(Nv1Receiver *rx, uint64_t mono_us,

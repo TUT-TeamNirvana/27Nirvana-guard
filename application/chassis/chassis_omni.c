@@ -671,8 +671,18 @@ void ChassisReference(void)
      * CHASSIS_RC_MAX_VELOCITY(4 rad/s) 夹住；退出小陀螺的减速段同样沿用该上限，避免一步削速。 */
     const float wz_limit=fmaxf(CHASSIS_RC_MAX_VELOCITY,
         CHASSIS_SPIN_COMMAND_MAX-MAX_OUT_CHASSIS_YAW_RATE);
-    const float target_wz=fmaxf(-wz_limit,
+    float target_wz=fmaxf(-wz_limit,
         fminf(wz_limit,navigation_snapshot.wz_rad_s));
+#if ROBOT_BOARD_ROLE == BOARD_ROLE_CHASSIS
+    /* 纵深防御：下板直收决策帧处于锁车模式时强制零速钳位，防止导航链路滞后或异常滑行。 */
+    CanDecisionCmd_t dcmd = {0};
+    if (BoardLinkGetDecisionCmd(&dcmd) && dcmd.chassis_mode == DC1_CHASSIS_LOCK)
+    {
+        body_forward = 0.0f;
+        body_left = 0.0f;
+        target_wz = 0.0f;
+    }
+#endif
     chassis.reference_rc = (Reference_t){.vx = body_forward, .vy = body_left,
         .wz = target_wz};
 

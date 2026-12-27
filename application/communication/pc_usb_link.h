@@ -1,6 +1,7 @@
 #ifndef PC_USB_LINK_H
 #define PC_USB_LINK_H
 #include "robot_param.h"
+#include "dc1_protocol.h"
 #include "nv1_protocol.h"
 #include "pc_vision.h"
 #include "sp_vision_protocol.h"
@@ -21,6 +22,11 @@ typedef struct {
     uint32_t nav_seq;
     uint32_t nav_count;
     bool nav_clock_synced;
+    /* 决策下行（DC1 'D''C',1 16B 帧，与视觉和导航字段分离，独立 200ms 看门狗） */
+    bool dc1_valid;
+    Dc1Command dc1;
+    uint32_t dc1_received_ms;
+    uint32_t dc1_count;
 } PcUsbSnapshot;
 typedef struct {
     uint32_t rx_bytes, rx_overflows, command_frames, nav_frames;
@@ -32,6 +38,9 @@ typedef struct {
     uint32_t nv1_last_valid_seq;
     uint32_t nv1_revoke_latency_us;
     uint8_t nv1_clock_synced;
+    /* DC1/DR1 决策链路统计 */
+    uint32_t dc1_frames, dc1_revoke_frames, dc1_crc_errors, dc1_rejected;
+    uint32_t dr1_tx_started;
 } PcUsbDebug;
 extern volatile PcUsbDebug g_pc_usb_debug;
 /* CDC回调只入队；所有CRC和弹道计算均在USB任务中进行。 */
@@ -52,4 +61,5 @@ uint64_t PcUsbReadHostTimeNs(uint64_t mono_us);
 /* 仅在停车禁止运动、发送端排空旧数据并确认新会话后调用。USB 任务清队并重置序号后再恢复发送。 */
 void PcUsbResetNavSession(void);
 void PcUsbSetState(const SpGimbalState *state);
+void PcUsbSetDecisionStatus(const Dr1Status *status);
 #endif

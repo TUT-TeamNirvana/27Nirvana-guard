@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dc1.h"
 #include "sp_vision_protocol.h"
 
 #define NV1_HEAD_0 0x4EU  /* 'N' */
@@ -12,11 +13,13 @@
 #define NV1_VERSION 0x01U
 #define NV1_FRAME_BYTES 34U
 #define NV1_SP_FRAME_BYTES SP_VISION_RX_BYTES
+#define NV1_DC1_FRAME_BYTES DC1_SIZE
 #define NV1_RX_BUF_BYTES ((NV1_FRAME_BYTES > NV1_SP_FRAME_BYTES) ? NV1_FRAME_BYTES : NV1_SP_FRAME_BYTES)
 #define NV1_MAX_TTL_NS 100000000ULL /* 100 ms */
 #define NV1_MAX_SPEED_M_S 2.5f
 
 typedef void (*Nv1VisionHandler)(const uint8_t frame[NV1_SP_FRAME_BYTES]);
+typedef void (*Nv1DecisionHandler)(const uint8_t frame[NV1_DC1_FRAME_BYTES]);
 
 typedef struct {
     uint8_t version;
@@ -50,6 +53,8 @@ typedef struct {
     uint32_t nv_revoke_frames;
     uint32_t nv_crc_errors;
     uint32_t nv_rejected;
+    uint32_t dc1_frames;
+    uint32_t dc1_crc_errors;
     uint32_t last_valid_seq;
 } Nv1Receiver;
 
@@ -64,6 +69,12 @@ void nv1_revoke_active(Nv1Receiver *rx);
  * on_sp 在回调内同步消费已通过 CRC 的原始 SP 帧，返回后指针失效。 */
 int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t received_us, uint64_t mono_us,
              Nv1VisionHandler on_sp);
+
+/* 扩展单字节拆包入口：除 SP 与 NV1 外同步分流 'D','C',1 (16B) 决策帧。
+ * 返回 3=已分发完整 DC1 帧，2=SP，1=NV1，0=未成帧，-1=拒绝或 CRC 错。
+ * DC1 CRC 失败只滑窗重同步并累加 dc1_crc_errors，绝不撤销既有 NV1 导航输出。 */
+int nv1_feed_with_dc1(Nv1Receiver *rx, uint8_t byte, uint64_t received_us, uint64_t mono_us,
+                      Nv1VisionHandler on_sp, Nv1DecisionHandler on_dc1);
 
 /* 每个底盘控制周期调用一次：仅当本地接收期限未到且有效时返回 1，否则清零输出并返回 0。 */
 int nv1_velocity(Nv1Receiver *rx, uint64_t mono_us,

@@ -27,12 +27,16 @@
 #include <math.h>
 
 #define REFEREE_TIMEOUT 300  //裁判系统超时时间
+#define REFEREE_DECISION_ONLINE_MS 1000U
+#define REFEREE_UNDER_ATTACK_HOLD_MS 500U
 uint32_t referee_online_time = 0;
 uint32_t referee_receive_count = 0;
 static uint32_t robot_status_time = 0;
 static uint32_t power_heat_time = 0;
+static uint32_t hurt_data_time = 0;
 static bool robot_status_seen = false;
 static bool power_heat_seen = false;
+static bool hurt_data_seen = false;
 
 
 frame_header_struct_t referee_receive_header;
@@ -91,8 +95,10 @@ void init_referee_struct_data(void)
     memset(&power_heat_data, 0, sizeof(power_heat_data_t));
     robot_status_time = 0;
     power_heat_time = 0;
+    hurt_data_time = 0;
     robot_status_seen = false;
     power_heat_seen = false;
+    hurt_data_seen = false;
     memset(&robot_pos, 0, sizeof(robot_pos_t));
     memset(&buff, 0, sizeof(buff_t));
     // memset(&robot_energy_t, 0, sizeof(air_support_data_t));
@@ -198,7 +204,9 @@ void referee_data_solve(uint8_t * frame)
         // } break;
         case ROBOT_HURT_CMD_ID: {
             memcpy(&hurt_data, frame + index, sizeof(hurt_data_t));
-            referee_online_time = HAL_GetTick();
+            hurt_data_time = HAL_GetTick();
+            hurt_data_seen = true;
+            referee_online_time = hurt_data_time;
         } break;
         case SHOOT_DATA_CMD_ID: {
             memcpy(&shoot_data, frame + index, sizeof(shoot_data_t));
@@ -389,9 +397,77 @@ bool GetRefereeShootSnapshot(RefereeShootSnapshot_t *out)
         out->bullet_speed_m_s = isfinite(shoot_data.initial_speed) &&
             shoot_data.initial_speed > 0.0f ? shoot_data.initial_speed : 0.0f;
         out->team_color = get_team_color();
+        out->shooter_power_off = (robot_status.power_management_shooter_output == 0U);
     }
     __set_PRIMASK(mask);
     return valid;
+}
+
+bool GetRefereeDecisionSnapshot(CanRefereePartA_t *part_a, CanRefereePartB_t *part_b)
+{
+    if (part_a == NULL || part_b == NULL) return false;
+    memset(part_a, 0, sizeof(*part_a));
+    memset(part_b, 0, sizeof(*part_b));
+    part_b->control_degree_self = DC1_CONTROL_DEGREE_UNKNOWN;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    const uint32_t now = HAL_GetTick();
+    /* 必须至少收到过 0x0201 机器人状态帧，避免仅收到 0x0001 时误报在线且血量为 0 触发假阵亡。 */
+    const bool online = robot_status_seen &&
+                        (referee_receive_count > 0U) &&
+                        ((uint32_t)(now - referee_online_time) < REFEREE_DECISION_ONLINE_MS);
+
+    part_a->game_progress = game_status.game_progress;
+    part_a->robot_id = robot_status.robot_id;
+    part_a->stage_remain_time = game_status.stage_remain_time;
+    part_a->current_hp = robot_status.current_HP;
+    part_a->maximum_hp = robot_status.maximum_HP;
+
+    part_b->allowance_17mm = projectile_allowance.projectile_allowance_17mm;
+    if (robot_status.shooter_barrel_heat_limit > power_heat_data.shooter_17mm_barrel_heat) {
+        part_b->shooter_heat_margin = (uint16_t)(
+            robot_status.shooter_barrel_heat_limit - power_heat_data.shooter_17mm_barrel_heat);
+    } else {
+        part_b->shooter_heat_margin = 0U;
+    }
+
+    uint16_t bits = 0U;
+    if ((rfid_status.rfid_status & REFEREE_RFID_SUPPLY_MASK) != 0U) {
+        bits |= DC1_STATUS_SUPPLY_RFID;
+    }
+    if ((rfid_status.rfid_status & REFEREE_RFID_HIGHLAND_SELF_MASK) != 0U) {
+        bits |= DC1_STATUS_HIGHLAND_SELF;
+    }
+    if ((rfid_status.rfid_status & REFEREE_RFID_CENTER_MASK) != 0U) {
+        bits |= DC1_STATUS_CENTER_CTRL;
+    }
+    if ((rfid_status.rfid_status & REFEREE_RFID_HIGHLAND_ENEMY_MASK) != 0U) {
+        bits |= DC1_STATUS_HIGHLAND_ENEMY;
+    }
+    if ((rfid_status.rfid_status & REFEREE_RFID_TUNNEL_MASK) != 0U) {
+        bits |= DC1_STATUS_TUNNEL_SELF;
+    }
+    if (robot_status.power_management_chassis_output != 0U) {
+        bits |= DC1_STATUS_CHASSIS_POWER;
+    }
+    if (robot_status.power_management_shooter_output != 0U) {
+        bits |= DC1_STATUS_SHOOTER_POWER;
+    }
+    /* 仅 HP_deduction_reason == 0（装甲板受弹丸攻击扣血）置位受击，排除超热/超功率/离线扣血误报。 */
+    if (hurt_data_seen &&
+        hurt_data.HP_deduction_reason == 0U &&
+        (uint32_t)(now - hurt_data_time) < REFEREE_UNDER_ATTACK_HOLD_MS) {
+        bits |= DC1_STATUS_UNDER_ATTACK;
+        bits |= (uint16_t)(((uint16_t)hurt_data.armor_id & 0x07U)
+                           << DC1_STATUS_HURT_ARMOR_SHIFT);
+    }
+    if (online) {
+        bits |= DC1_STATUS_REFEREE_ONLINE;
+    }
+    part_b->status_bits = bits;
+    __set_PRIMASK(mask);
+    return online;
 }
 
 /**

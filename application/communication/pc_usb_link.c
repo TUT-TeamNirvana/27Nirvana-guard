@@ -15,6 +15,7 @@ volatile PcUsbDebug g_pc_usb_debug;
 #include "bsp_dwt.h"
 #define PC_USB_RX_CAPACITY 512U
 #define PC_USB_TX_PERIOD_MS 2U
+#define PC_USB_DR1_TX_PERIOD_MS 100U
 
 static uint8_t rx_queue[PC_USB_RX_CAPACITY];
 static uint32_t rx_time[PC_USB_RX_CAPACITY];
@@ -27,10 +28,15 @@ static volatile bool revoke_latency_pending;
 static uint64_t revoke_trigger_us;
 static SpVisionParser vision_parser;
 static Nv1Receiver nv1_rx;
+static Dc1Receiver dc1_rx;
 static uint32_t current_sp_rx_ms;
 static PcUsbSnapshot published;
 static SpGimbalState state;
 static bool state_ready;
+static uint8_t dr1_tx[DR1_SIZE];
+static uint8_t dr1_tx_dma[DR1_SIZE];
+static bool dr1_ready;
+static uint32_t last_dr1_tx;
 static uint8_t tx[SP_VISION_TX_BYTES];
 static uint32_t last_tx;
 static uint32_t last_log;
@@ -39,6 +45,12 @@ static uint32_t last_log;
 static void OnSpFrame(const uint8_t frame[NV1_SP_FRAME_BYTES])
 {
     SpVisionParserFeed(&vision_parser, frame, NV1_SP_FRAME_BYTES, current_sp_rx_ms);
+}
+
+/* 通过 CRC 的 DC1 帧同步转交决策接收器，独立于 SP 与 NV1 超时。 */
+static void OnDc1Frame(const uint8_t frame[NV1_DC1_FRAME_BYTES])
+{
+    (void)dc1_rx_feed_frame(&dc1_rx, frame, current_sp_rx_ms);
 }
 
 uint64_t PcUsbReadHostTimeNs(uint64_t mono_us)
@@ -136,10 +148,13 @@ void PcUsbInit(void)
     revoke_trigger_us = 0ULL;
     SpVisionParserInit(&vision_parser);
     nv1_init(&nv1_rx);
+    dc1_rx_init(&dc1_rx);
     current_sp_rx_ms = 0U;
     memset(&published, 0, sizeof(published));
     memset((void *)&g_pc_usb_debug, 0, sizeof(g_pc_usb_debug));
     state_ready = false;
+    dr1_ready = false;
+    last_dr1_tx = 0U;
     last_tx = 0U;
     last_log = 0U;
     ready = true;
@@ -179,6 +194,11 @@ void PcUsbRead(PcUsbSnapshot *out)
         out->nav_valid = false;
         out->nav_vx = 0.0f;
         out->nav_vy = 0.0f;
+    }
+    if (!out->dc1_valid ||
+        (uint32_t)(now - out->dc1_received_ms) >= DC1_TIMEOUT_MS) {
+        out->dc1_valid = false;
+        memset(&out->dc1, 0, sizeof(out->dc1));
     }
 }
 
@@ -232,6 +252,17 @@ void PcUsbSetState(const SpGimbalState *new_state)
     __set_PRIMASK(mask);
 }
 
+void PcUsbSetDecisionStatus(const Dr1Status *status)
+{
+    uint8_t encoded[DR1_SIZE];
+    if (!dc1_build_dr1_frame(status, encoded)) return;
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(dr1_tx, encoded, sizeof(dr1_tx));
+    dr1_ready = true;
+    __set_PRIMASK(mask);
+}
+
 void PcUsbTaskStep(void)
 {
     if (!ready) return;
@@ -249,8 +280,10 @@ void PcUsbTaskStep(void)
         }
         if (reset_requested) {
             SpVisionParserInit(&vision_parser);
+            dc1_rx_reset(&dc1_rx);
             memset(&published, 0, sizeof(published));
             state_ready = false;
+            dr1_ready = false;
         }
         published.nav_valid = false;
         published.nav_vx = 0.0f;
@@ -278,7 +311,7 @@ void PcUsbTaskStep(void)
         current_sp_rx_ms = received;
         const uint64_t mono_us = DWT_GetTimeline_us();
         const bool active_before = nv1_rx.active;
-        (void)nv1_feed(&nv1_rx, byte, received_us, mono_us, OnSpFrame);
+        (void)nv1_feed_with_dc1(&nv1_rx, byte, received_us, mono_us, OnSpFrame, OnDc1Frame);
         if (active_before && !nv1_rx.active) {
             rx_revoke_us = received_us;
         }
@@ -315,6 +348,9 @@ void PcUsbTaskStep(void)
     next.nav_seq = nv1_rx.last_valid_seq;
     next.nav_count = nv1_rx.nv_frames;
     next.nav_clock_synced = (now_host_ns != 0ULL);
+    next.dc1_valid = (dc1_rx_read(&dc1_rx, now, &next.dc1) != 0);
+    next.dc1_received_ms = dc1_rx.last_rx_ms;
+    next.dc1_count = dc1_rx.dc1_frames;
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     published = next;
@@ -334,6 +370,10 @@ void PcUsbTaskStep(void)
     g_pc_usb_debug.nv1_rejected = nv1_rx.nv_rejected;
     g_pc_usb_debug.nv1_last_valid_seq = nv1_rx.last_valid_seq;
     g_pc_usb_debug.nv1_clock_synced = next.nav_clock_synced ? 1U : 0U;
+    g_pc_usb_debug.dc1_frames = dc1_rx.dc1_frames;
+    g_pc_usb_debug.dc1_revoke_frames = dc1_rx.dc1_revoke_frames;
+    g_pc_usb_debug.dc1_crc_errors = nv1_rx.dc1_crc_errors + dc1_rx.dc1_crc_errors;
+    g_pc_usb_debug.dc1_rejected = dc1_rx.dc1_rejected;
 
     if ((uint32_t)(now - last_log) >= 1000U) {
         last_log = now;
@@ -363,6 +403,36 @@ void PcUsbTaskStep(void)
             (unsigned long)g_pc_usb_debug.nv1_revoke_latency_us,
             (long)(nv_vx * 1000.0f),
             (long)(nv_vy * 1000.0f));
+    }
+
+    /* 优先保障 10Hz DR1 决策状态上行（每 100ms 仅占 1 拍），避免 2ms 调度抖动饿死 DR1；
+     * 仅在 CDC 空闲时拷贝到静态 DMA 缓冲 dr1_tx_dma 并发送，防止异步 USB 悬空栈读或覆盖在途帧。 */
+    if ((uint32_t)(now - last_dr1_tx) >= PC_USB_DR1_TX_PERIOD_MS) {
+        mask = __get_PRIMASK();
+        __disable_irq();
+        const bool have_dr1 = dr1_ready;
+        if (have_dr1) {
+            USBD_CDC_HandleTypeDef *cdc_dr1 =
+                (USBD_CDC_HandleTypeDef *)hUsbDeviceFS.pClassData;
+            if (hUsbDeviceFS.dev_state != USBD_STATE_CONFIGURED || cdc_dr1 == NULL) {
+                ++g_pc_usb_debug.tx_not_ready;
+            } else if (cdc_dr1->TxState != 0U) {
+                ++g_pc_usb_debug.tx_busy;
+            } else {
+                memcpy(dr1_tx_dma, dr1_tx, sizeof(dr1_tx_dma));
+                const uint8_t result = CDC_Transmit_FS(dr1_tx_dma, DR1_SIZE);
+                if (result == USBD_OK) {
+                    ++g_pc_usb_debug.dr1_tx_started;
+                    last_dr1_tx = now;
+                } else if (result == USBD_BUSY) {
+                    ++g_pc_usb_debug.tx_busy;
+                } else {
+                    ++g_pc_usb_debug.tx_not_ready;
+                }
+            }
+        }
+        __set_PRIMASK(mask);
+        if (have_dr1) return;
     }
 
     if ((uint32_t)(now - last_tx) < PC_USB_TX_PERIOD_MS) return;
@@ -426,4 +496,5 @@ void PcUsbClearHostClockSync(void) {}
 uint64_t PcUsbReadHostTimeNs(uint64_t mono_us) { (void)mono_us; return 0ULL; }
 void PcUsbResetNavSession(void) {}
 void PcUsbSetState(const SpGimbalState *new_state) { (void)new_state; }
+void PcUsbSetDecisionStatus(const Dr1Status *status) { (void)status; }
 #endif
