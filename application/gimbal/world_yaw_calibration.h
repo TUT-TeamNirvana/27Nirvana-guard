@@ -18,6 +18,25 @@
  * yaw/pitch kv 在 ApplyVisionCommand 用 YAW/PITCH_VEL_FF_KV 分别缩放。
  */
 #ifndef DOUBLE_YAW_WORLD_CONFIG
+#if defined(DOUBLE_YAW_SMALL_USE_CURRENT_MODE) && DOUBLE_YAW_SMALL_USE_CURRENT_MODE
+/* GM6020 电流控制模式（0x1FE，±16384 对应 ±3 A）：先按约 0.5x 保守起调，避免无反电动势阻尼引起啸叫。 */
+#define DOUBLE_YAW_WORLD_CONFIG                         \
+    {                                                   \
+        .calibrated = true,                             \
+        .angle_kp = 20.0f,                              \
+        .speed_kp = 1800.0f,                            \
+        .speed_ki = 150.0f,                             \
+        .integral_max = 1500.0f,                        \
+        .voltage_max = 15000.0f,                        \
+        .world_rate_max = 7.5f,                         \
+        .world_accel_max = 60.0f,                       \
+        .brake_accel = 20.0f,                           \
+        .joint_limit = 1.22173048f,                     \
+        .joint_margin = 0.10f,                          \
+        .j_yaw = DOUBLE_YAW_VISION_YAW_ACC_FF_KA,       \
+        .yaw_k = 0.0f,                                  \
+    }
+#else
 #define DOUBLE_YAW_WORLD_CONFIG                         \
     {                                                   \
         .calibrated = true,                             \
@@ -34,6 +53,7 @@
         .j_yaw = DOUBLE_YAW_VISION_YAW_ACC_FF_KA,       \
         .yaw_k = 0.0f,                                  \
     }
+#endif
 #endif
 static const WorldYawConfig double_yaw_world_config = DOUBLE_YAW_WORLD_CONFIG;
 

@@ -395,6 +395,56 @@ float PowerEnergyApplyBufferGuard(
     return requested_limit_w;
 }
 
+uint8_t PowerEnergyUpdatePrechargeGuard(
+    uint8_t *guard_active,
+    uint8_t *ever_ready,
+    uint8_t cap_energy,
+    uint8_t cap_valid)
+{
+    if (guard_active == NULL || ever_ready == NULL) return 0U;
+    if (!cap_valid)
+    {
+        *guard_active = 0U;
+        *ever_ready = 0U;
+        return 0U;
+    }
+    if (cap_energy >= POWER_ENERGY_CAP_PRECHARGE_EXIT_RAW)
+    {
+        *guard_active = 0U;
+        *ever_ready = 1U;
+        return 0U;
+    }
+    if (!(*ever_ready) || cap_energy <= POWER_ENERGY_CAP_PRECHARGE_ENTER_RAW)
+    {
+        *guard_active = 1U;
+        return 1U;
+    }
+    return *guard_active;
+}
+
+uint8_t PowerEnergyUpdateRechargeTier(
+    uint8_t *recharge_active,
+    uint8_t cap_energy,
+    uint8_t cap_valid)
+{
+    if (recharge_active == NULL) return 0U;
+    if (!cap_valid)
+    {
+        /* 超电掉线/故障时不锁死蓄能挡，交回普通挡(100W + 裁判缓冲)维持机动。 */
+        *recharge_active = 0U;
+        return 0U;
+    }
+    if (cap_energy < POWER_ENERGY_CAP_RECHARGE_ENTER_RAW)
+    {
+        *recharge_active = 1U;
+    }
+    else if (cap_energy > POWER_ENERGY_CAP_RECHARGE_EXIT_RAW)
+    {
+        *recharge_active = 0U;
+    }
+    return *recharge_active;
+}
+
 /* ---------------- shaobing_base omni-chassis adapter ---------------- */
 #ifndef POWER_MODULE_STANDALONE
 #if CHASSIS_TYPE == CHASSIS_OMNI_WHEEL
@@ -412,7 +462,8 @@ static PowerControllerOutput chassis_power_debug;
 static PowerEnergyStatus chassis_energy_debug;
 static PowerRls chassis_power_rls;
 static uint8_t chassis_power_initialized;
-static uint8_t chassis_energy_boost_enabled = 1U;
+static uint8_t chassis_energy_boost_enabled = 0U; /* 默认普通档，由上板 C 键/接口按需开启超电爆发 */
+static uint8_t chassis_cap_recharge_active;
 static uint32_t chassis_cap_feedback_count;
 static uint32_t chassis_rls_last_cap_fdb_count;
 static uint32_t chassis_rls_update_count;
@@ -522,16 +573,38 @@ static float PowerEnergyUpdate(void)
     chassis_energy_debug.boost_enabled = chassis_energy_boost_enabled;
     minimum_power = base_power * POWER_ENERGY_MIN_POWER_COEFFICIENT;
 
+    const uint8_t recharging = PowerEnergyUpdateRechargeTier(
+        &chassis_cap_recharge_active, cap.cap_energy, cap_valid);
+    chassis_energy_debug.cap_precharge_guard = recharging;
+    chassis_energy_debug.power_tier = POWER_TIER_NORMAL;
+
     if (cap_valid)
     {
         PowerEnergySelectSource(1U);
-        chassis_energy_debug.using_cap_energy = 1U;
+        chassis_energy_debug.using_cap_energy = recharging ? 0U : 1U;
         chassis_energy_debug.energy_feedback = (float)cap.cap_energy;
         base_target = POWER_ENERGY_CAP_SURVIVAL_RAW;
         full_target = POWER_ENERGY_CAP_FULL_RAW;
+        if (recharging)
+        {
+            const float recharge_limit = base_power * POWER_ENERGY_CAP_RECHARGE_COEFF;
+            chassis_energy_debug.power_tier = POWER_TIER_RECHARGE;
+            chassis_energy_debug.boost_enabled = 0U;
+            chassis_energy_debug.power_upper_limit_w = recharge_limit;
+            chassis_energy_debug.requested_power_w = recharge_limit;
+            chassis_energy_debug.base_max_power_w = recharge_limit;
+            chassis_energy_debug.full_max_power_w = recharge_limit;
+            chassis_energy_debug.final_power_limit_w = PowerEnergyApplyBufferGuard(
+                recharge_limit, base_power, energy_buffer, referee_valid);
+            return chassis_energy_debug.final_power_limit_w;
+        }
         chassis_energy_debug.power_upper_limit_w =
             base_power + POWER_ENERGY_MAX_CAP_DISCHARGE_W;
-        chassis_energy_debug.requested_power_w = chassis_energy_boost_enabled ?
+        /* 非蓄能挡下按上板标志位切换普通挡(100W)或爆发挡(300W)。 */
+        const uint8_t boost_allowed = chassis_energy_boost_enabled ? 1U : 0U;
+        chassis_energy_debug.boost_enabled = boost_allowed;
+        chassis_energy_debug.power_tier = boost_allowed ? POWER_TIER_BOOST : POWER_TIER_NORMAL;
+        chassis_energy_debug.requested_power_w = boost_allowed ?
             chassis_energy_debug.power_upper_limit_w : base_power;
     }
     else if (referee_valid)

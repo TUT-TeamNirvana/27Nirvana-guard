@@ -176,7 +176,7 @@ bool BoardLinkPackRefereeState(const BoardRefereeState_t *value, uint8_t data[8]
 
 bool BoardLinkPackChassisReadiness(const BoardChassisReadiness_t *value, uint8_t data[8])
 {
-    if (value == NULL || data == NULL || (value->flags & ~7U)) return false;
+    if (value == NULL || data == NULL || (value->flags & ~31U)) return false;
 
     memset(data, 0, 8);
     data[6] = DUAL_YAW_WIRE_V2 | value->flags;
@@ -187,10 +187,10 @@ bool BoardLinkPackChassisReadiness(const BoardChassisReadiness_t *value, uint8_t
 bool BoardLinkUnpackChassisReadiness(const uint8_t data[8], BoardChassisReadiness_t *value)
 {
     if (data == NULL || value == NULL || !(data[6] & DUAL_YAW_WIRE_V2) ||
-        (data[6] & ~(DUAL_YAW_WIRE_V2 | 7U))) return false;
+        (data[6] & ~(DUAL_YAW_WIRE_V2 | 31U))) return false;
 
     BoardChassisReadiness_t next = {
-        .flags = data[6] & 7U,
+        .flags = data[6] & 31U,
         .seq = data[7]
     };
     *value = next;
@@ -278,7 +278,7 @@ bool BoardLinkUnpackYawCommand(const uint8_t data[8], BigYawCommand_t *value)
 
 bool BoardLinkPackUpperState(const BoardUpperState_t *value, uint8_t data[8])
 {
-    if (value == NULL || data == NULL || (value->flags & ~31U) ||
+    if (value == NULL || data == NULL || (value->flags & ~63U) ||
         !AngleValid(value->small_yaw_angle_rad) ||
         !AngleValid(value->pitch_angle_rad)) return false;
 
@@ -289,7 +289,7 @@ bool BoardLinkPackUpperState(const BoardUpperState_t *value, uint8_t data[8])
     uint8_t flags = value->flags;
     if (value->valid) flags |= UPPER_STATE_VALID;
     else flags &= (uint8_t)~UPPER_STATE_VALID;
-    data[6] = DUAL_YAW_WIRE_V2 | (flags & 31U);
+    data[6] = DUAL_YAW_WIRE_V2 | (flags & 63U);
     data[7] = value->seq;
     return true;
 }
@@ -297,13 +297,13 @@ bool BoardLinkPackUpperState(const BoardUpperState_t *value, uint8_t data[8])
 bool BoardLinkUnpackUpperState(const uint8_t data[8], BoardUpperState_t *value)
 {
     if (data == NULL || value == NULL || !(data[6] & DUAL_YAW_WIRE_V2) ||
-        (data[6] & ~0x9FU)) return false;
+        (data[6] & ~0xBFU)) return false;
 
     BoardUpperState_t next = {
         .small_yaw_angle_rad = GetScaled(data, DUAL_YAW_ANGLE_SCALE),
         .pitch_angle_rad = GetScaled(data + 2, DUAL_YAW_ANGLE_SCALE),
         .bullet_freq_hz = GetScaled(data + 4, DUAL_YAW_BULLET_SPEED_SCALE),
-        .flags = data[6] & 31U,
+        .flags = data[6] & 63U,
         .valid = (data[6] & UPPER_STATE_VALID) != 0U,
         .seq = data[7]
     };

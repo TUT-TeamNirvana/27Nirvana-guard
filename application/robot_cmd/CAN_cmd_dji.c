@@ -31,8 +31,8 @@ static CanCtrlData_s CAN_CTRL_DATA = {
     .tx_header.DLC = 8,
 };
 
-// std_id of [0][n] = 0x200;of [1][n] = 0x1FF;of [2][n] = 0x2FF
-static int16_t cmd_value[3][4] = {0};
+// std_id of [0]=0x200, [1]=0x1FF, [2]=0x2FF, [3]=0x1FE (GM6020 电流 1~4), [4]=0x2FE (GM6020 电流 5~7)
+static int16_t cmd_value[5][4] = {0};
 
 /*-------------------- Private functions --------------------*/
 
@@ -123,7 +123,7 @@ void DjiMultipleControl(uint8_t can, uint8_t motor_num, Motor_s * motor_array)
         hcan = &hcan2;
     if (hcan == NULL) return;
 
-    bool using_flag[3] = {0};  // 0:0x200 1:0x1FF 2:0x2FF
+    bool using_flag[5] = {0};  // 0:0x200 1:0x1FF 2:0x2FF 3:0x1FE 4:0x2FE
     uint8_t std_id_index = 0;
     uint8_t motor_id_index = 0;
 
@@ -149,7 +149,15 @@ void DjiMultipleControl(uint8_t can, uint8_t motor_num, Motor_s * motor_array)
                     continue;
                 }
                 if (motor_array[i].mode == DJI_CURRENT_MODE) {
-                    ;
+                    /* GM6020 电流控制模式：ID 1~4 使用 0x1FE，ID 5~7 使用 0x2FE，范围 [-16384, 16384] (±3 A)。 */
+                    int16_t val = motor_array[i].set.value;
+                    if (val > 16384) val = 16384;
+                    else if (val < -16384) val = -16384;
+                    std_id_index = 3 + (motor_array[i].id - 1) / 4;
+
+                    cmd_value[std_id_index][motor_id_index] = val;
+
+                    using_flag[std_id_index] = true;
                 } else if (motor_array[i].mode == DJI_VOLTAGE_MODE) {
                     std_id_index = 1 + (motor_array[i].id - 1) / 4;  // 计算std_id对应的索引
 
@@ -179,6 +187,18 @@ void DjiMultipleControl(uint8_t can, uint8_t motor_num, Motor_s * motor_array)
     if (using_flag[2]) {  // 0x2FF
         MultipleMotorControl(
             hcan, 0x2FF, cmd_value[2][0], cmd_value[2][1], cmd_value[2][2], cmd_value[2][3]);
+        delay_us(DJI_SEND_INTERVAL);
+    }
+
+    if (using_flag[3]) {  // 0x1FE (GM6020 电流模式 ID 1~4)
+        MultipleMotorControl(
+            hcan, 0x1FE, cmd_value[3][0], cmd_value[3][1], cmd_value[3][2], cmd_value[3][3]);
+        delay_us(DJI_SEND_INTERVAL);
+    }
+
+    if (using_flag[4]) {  // 0x2FE (GM6020 电流模式 ID 5~7)
+        MultipleMotorControl(
+            hcan, 0x2FE, cmd_value[4][0], cmd_value[4][1], cmd_value[4][2], cmd_value[4][3]);
     }
 }
 

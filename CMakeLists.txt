@@ -118,7 +118,6 @@ add_executable(StandardRobotpp_master
         application/communication/studio_rtt.c
         ${RTT_SDK}/src/core/rm_rtt_core.c
         ${RTT_SDK}/src/core/rm_rtt_frame.c
-        ${RTT_SDK}/src/core/rm_rtt_param.c
         ${RTT_SDK}/src/io/rm_rtt_bootbuf.c
         ${RTT_SDK}/src/io/rm_rtt_segger_io.c
         application/chassis/chassis_power_control.c

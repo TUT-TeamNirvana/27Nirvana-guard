@@ -171,6 +171,9 @@ typedef struct {
     bool held_nav_valid;
     bool spin_wave_active;
     bool spin_profile_engaged;
+    bool cap_boost_enabled;       /* 超电放电加速抽象标志位：1=爆发挡(300W)，0=非爆发 */
+    bool prev_key_c_pressed;      /* 键盘 C 键上一拍状态，用于上升沿触发锁存 */
+    ChassisPowerTier_e power_tier;/* 当前生效三态挡位：0=蓄能, 1=普通, 2=爆发 */
     float pitch_target_joint;
     float pitch_velocity_joint;
 #if PC_LINK_ENABLE
@@ -320,6 +323,43 @@ bool GimbalReadUpperState(BoardUpperState_t *out)
     *out = upper_state_snapshot;
     __set_PRIMASK(mask);
     return out->valid;
+}
+
+void GimbalSetCapBoostEnabled(bool enabled)
+{
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    double_yaw.cap_boost_enabled = enabled;
+    __set_PRIMASK(mask);
+}
+
+bool GimbalCapBoostEnabled(void)
+{
+    return double_yaw.cap_boost_enabled;
+}
+
+ChassisPowerTier_e GimbalPowerTier(void)
+{
+    return double_yaw.power_tier;
+}
+
+/* 更新超电加速标志位：按下键盘 C 键上升沿锁存开启，进入蓄能挡(<30%)或超电不可用时自动清除。 */
+static bool UpdateCapBoostFlag(bool current_enabled, bool key_c_pressed,
+                               bool *prev_key_c_pressed, bool cap_boost_ok)
+{
+    const bool rising_edge = key_c_pressed && prev_key_c_pressed != NULL && !(*prev_key_c_pressed);
+    if (prev_key_c_pressed != NULL) *prev_key_c_pressed = key_c_pressed;
+    if (!cap_boost_ok) return false;
+    if (rising_edge) return true;
+    return current_enabled;
+}
+
+static ChassisPowerTier_e ResolveChassisPowerTier(bool cap_boost_enabled,
+                                                  bool cap_recharge_active)
+{
+    if (cap_recharge_active) return CHASSIS_POWER_TIER_RECHARGE;
+    if (cap_boost_enabled) return CHASSIS_POWER_TIER_BOOST;
+    return CHASSIS_POWER_TIER_NORMAL;
 }
 
 static float Clamp(float value, float minimum, float maximum)
@@ -730,11 +770,34 @@ static float UpdateSpinYawRate(bool active, float desired_non_spin,
         double_yaw.spin_profile_engaged = true;
     }
 
-    const float spin_target = CHASSIS_SPIN_WAVE_ENABLE
+    float spin_base_wz = CHASSIS_NORMAL_SPIN_WZ;
+    float spin_move_wz = CHASSIS_NORMAL_SPIN_MOVE_WZ;
+    float spin_move_full = CHASSIS_NORMAL_SPIN_MAX_SPEED;
+    float spin_slew = CHASSIS_NORMAL_SPIN_SLEW_RATE;
+    if (double_yaw.power_tier == CHASSIS_POWER_TIER_RECHARGE) {
+        spin_base_wz = CHASSIS_RECHARGE_SPIN_WZ;
+        spin_move_wz = CHASSIS_RECHARGE_SPIN_MOVE_WZ;
+        spin_move_full = CHASSIS_RECHARGE_SPIN_MAX_SPEED;
+        spin_slew = CHASSIS_RECHARGE_SPIN_SLEW_RATE;
+    } else if (double_yaw.power_tier == CHASSIS_POWER_TIER_BOOST) {
+        spin_base_wz = CHASSIS_BOOST_SPIN_WZ;
+        spin_move_wz = CHASSIS_BOOST_SPIN_MOVE_WZ;
+        spin_move_full = CHASSIS_BOOST_SPIN_MAX_SPEED;
+        spin_slew = CHASSIS_BOOST_SPIN_SLEW_RATE;
+    }
+
+    float spin_target = CHASSIS_SPIN_WAVE_ENABLE
         ? SpinWaveTarget(double_yaw.spin_phase_rad)
-        : CHASSIS_SPIN_WZ;
+        : spin_base_wz;
+    if (active && !CHASSIS_SPIN_WAVE_ENABLE && spin_move_full > 1e-3f) {
+        /* 边转边走时按平移速度动态让出小陀螺转速，腾出轮速与功率余量。 */
+        const float move_speed = hypotf(
+            double_yaw.navigation.vx_m_s, double_yaw.navigation.vy_m_s);
+        const float ratio = Clamp(move_speed / spin_move_full, 0.0f, 1.0f);
+        spin_target = spin_base_wz - ratio * (spin_base_wz - spin_move_wz);
+    }
     const float desired = active ? spin_target : desired_non_spin;
-    const float max_step = CHASSIS_SPIN_SLEW_RATE * dt_s;
+    const float max_step = spin_slew * dt_s;
     const float error = desired - double_yaw.spin_wz_output_rad_s;
     if (fabsf(error) <= max_step) {
         double_yaw.spin_wz_output_rad_s = desired;
@@ -972,6 +1035,7 @@ void GimbalInit(void)
     LingzuPitchInit();
 
     double_yaw.home_state = DOUBLE_YAW_HOME_WAIT;
+    double_yaw.power_tier = CHASSIS_POWER_TIER_NORMAL;
     double_yaw.last_update_ms = HAL_GetTick();
     BigYawLocalInit(double_yaw.last_update_ms);
 #if PC_LINK_ENABLE
@@ -1130,6 +1194,24 @@ static void UpdateRemoteNavigation(void)
 
     const uint16_t right_switch = double_yaw.rc.rc.s[RC_SW_RIGHT];
     const bool keyboard = KeyboardEntryActive();
+    const bool key_c = (double_yaw.rc.key.v & KEY_PRESSED_OFFSET_C) != 0U;
+    const bool cap_recharge =
+        (double_yaw.chassis_ready_flags & CHASSIS_READY_CAP_RECHARGE) != 0U;
+    const bool cap_boost_ok =
+        !cap_recharge &&
+        (double_yaw.chassis_ready_flags & CHASSIS_READY_CAP_BOOST_OK) != 0U;
+    double_yaw.cap_boost_enabled = UpdateCapBoostFlag(
+        double_yaw.cap_boost_enabled, key_c, &double_yaw.prev_key_c_pressed, cap_boost_ok);
+    double_yaw.power_tier = ResolveChassisPowerTier(
+        double_yaw.cap_boost_enabled, cap_recharge);
+
+    const bool spin_requested = !keyboard && switch_is_up(right_switch);
+    float active_speed_max = spin_requested ? CHASSIS_NORMAL_SPIN_MAX_SPEED : CHASSIS_NORMAL_RC_MAX_SPEED;
+    if (double_yaw.power_tier == CHASSIS_POWER_TIER_RECHARGE) {
+        active_speed_max = spin_requested ? CHASSIS_RECHARGE_SPIN_MAX_SPEED : CHASSIS_RECHARGE_RC_MAX_SPEED;
+    } else if (double_yaw.power_tier == CHASSIS_POWER_TIER_BOOST) {
+        active_speed_max = spin_requested ? CHASSIS_BOOST_SPIN_MAX_SPEED : CHASSIS_BOOST_RC_MAX_SPEED;
+    }
     const bool keyboard_blocked = keyboard && !switch_is_down(right_switch);
     double_yaw.navigation.mode = BOARD_MODE_NORMAL;
     double_yaw.navigation.valid = true;
@@ -1146,12 +1228,12 @@ static void UpdateRemoteNavigation(void)
         double_yaw.navigation.wz_rad_s = CHASSIS_RC_MAX_VELOCITY *
             (float)(!!(keys & KEY_PRESSED_OFFSET_Q) - !!(keys & KEY_PRESSED_OFFSET_E));
     }
-    vx_small *= DOUBLE_YAW_CHASSIS_RC_MAX_SPEED;
-    vy_small *= DOUBLE_YAW_CHASSIS_RC_MAX_SPEED;
+    vx_small *= active_speed_max;
+    vy_small *= active_speed_max;
     const float length = hypotf(vx_small, vy_small);
-    if (length > DOUBLE_YAW_CHASSIS_RC_MAX_SPEED) {
-        vx_small *= DOUBLE_YAW_CHASSIS_RC_MAX_SPEED / length;
-        vy_small *= DOUBLE_YAW_CHASSIS_RC_MAX_SPEED / length;
+    if (length > active_speed_max) {
+        vx_small *= active_speed_max / length;
+        vy_small *= active_speed_max / length;
     }
 
     /* 高速小陀螺下，从编码器采样→CAN2下发→轮子执行存在约 30ms 相位滞后，
@@ -2224,12 +2306,21 @@ void GimbalSendCmd(void)
     else
 #endif
     {
-        slots[(DOUBLE_YAW_SMALL_ID - 1U) % 4U] =
-            (int16_t)(DOUBLE_YAW_SMALL_DIRECTION * double_yaw.output);
+        float cmd = DOUBLE_YAW_SMALL_DIRECTION * double_yaw.output;
+#if defined(DOUBLE_YAW_SMALL_USE_CURRENT_MODE) && DOUBLE_YAW_SMALL_USE_CURRENT_MODE
+        cmd = Clamp(cmd, -16384.0f, 16384.0f);
+#endif
+        slots[(DOUBLE_YAW_SMALL_ID - 1U) % 4U] = (int16_t)cmd;
     }
-    /* ID<=4 用 0x1FF(电调组1)，ID>4 用 0x2FF(电调组2)，一次性下发 4 槽电流。 */
+#if defined(DOUBLE_YAW_SMALL_USE_CURRENT_MODE) && DOUBLE_YAW_SMALL_USE_CURRENT_MODE
+    /* GM6020 电流控制模式：ID<=4 用 0x1FE，ID>4 用 0x2FE，范围 [-16384, 16384] (±3 A)。 */
+    const uint16_t small_yaw_std_id = DOUBLE_YAW_SMALL_ID <= 4U ? 0x1FEU : 0x2FEU;
+#else
+    /* GM6020 电压控制模式：ID<=4 用 0x1FF，ID>4 用 0x2FF。 */
+    const uint16_t small_yaw_std_id = DOUBLE_YAW_SMALL_ID <= 4U ? 0x1FFU : 0x2FFU;
+#endif
     const HAL_StatusTypeDef motor_tx = CanCmdDjiMotorChecked(
-        DOUBLE_YAW_SMALL_CAN, DOUBLE_YAW_SMALL_ID <= 4U ? 0x1FFU : 0x2FFU,
+        DOUBLE_YAW_SMALL_CAN, small_yaw_std_id,
         slots[0], slots[1], slots[2], slots[3]);
     if (motor_tx != HAL_OK) {
 #if DOUBLE_YAW_DIAG_LOG
@@ -2333,6 +2424,7 @@ void GimbalSendCmd(void)
         .valid = !double_yaw.motor.offline,
     };
     if (LingzuPitchOnline()) state.flags |= UPPER_PITCH_ONLINE;
+    if (double_yaw.cap_boost_enabled) state.flags |= UPPER_CAP_BOOST_ENABLED;
 #if PC_LINK_ENABLE
     const GimbalVisionFireSnapshot_t fire_snap = {
         .allowed = ComputeGimbalVisionFireAllowed(),

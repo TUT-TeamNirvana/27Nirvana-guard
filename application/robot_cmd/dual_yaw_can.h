@@ -82,7 +82,8 @@ enum {
     UPPER_SHOOT_ENABLED     = 1U << 1,
     UPPER_FRIC_READY        = 1U << 2,
     UPPER_AUTO_AIM_ACTIVE   = 1U << 3,
-    UPPER_PITCH_ONLINE      = 1U << 4
+    UPPER_PITCH_ONLINE      = 1U << 4,
+    UPPER_CAP_BOOST_ENABLED = 1U << 5  /* 超电放电加速模式使能（1=爆发档，0=普通蓄电档） */
 };
 
 /*-------------------- 下板 -> 上板 (type = 4) 快照结构体 --------------------*/
@@ -122,7 +123,9 @@ typedef struct {
 enum {
     CHASSIS_READY_INITIALIZED = 1U << 0,
     CHASSIS_READY_MOTORS_ONLINE = 1U << 1,
-    CHASSIS_READY_IMU = 1U << 2
+    CHASSIS_READY_IMU = 1U << 2,
+    CHASSIS_READY_CAP_BOOST_OK = 1U << 3,  /* 超电在线且非蓄能挡，允许开启超电爆发 */
+    CHASSIS_READY_CAP_RECHARGE = 1U << 4   /* 超电处于蓄能挡（<30%进、>70%出），上板降速配合快充 */
 };
 typedef struct {
     uint8_t flags;

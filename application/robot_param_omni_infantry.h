@@ -154,10 +154,10 @@
 #define MAX_IOUT_CHASSIS_YAW_RATE (0.25f) // rad/s
 #define MAX_OUT_CHASSIS_YAW_RATE (0.60f) // rad/s，纠偏量
 #define CHASSIS_YAW_COMMAND_MAX (5.0f) // rad/s，追加纠偏后的硬上限，不改变遥控±4
-#define CHASSIS_SPIN_WZ (14.0f) // 拉高小陀螺目标(≈2.23转/秒)，完全交由功率环+超电动态压制
+#define CHASSIS_SPIN_WZ (11.0f) // 原地小陀螺目标(1.75转/秒，100W裁判永动甜点区)
 #define CHASSIS_SPIN_WZ_LOW (6.0f) // 左拨杆下档
 #define CHASSIS_SPIN_WZ_HIGH (15.0f) // 左拨杆上档（上限留给功率环压）
-#define CHASSIS_SPIN_MAX_SPEED (2.8f) // 小陀螺车体系平移目标合速度，m/s
+#define CHASSIS_SPIN_MAX_SPEED (3.0f) // 小陀螺车体系平移目标合速度，m/s
 #define CHASSIS_SPIN_COMMAND_MAX (CHASSIS_SPIN_WZ_HIGH + MAX_OUT_CHASSIS_YAW_RATE)
 #define CHASSIS_SPIN_EXIT_RATE (0.15f) // 退出旋转后降至此角速度以内才捕获新航向
 #define CHASSIS_YAW_RATE_PERIOD_MS 10U

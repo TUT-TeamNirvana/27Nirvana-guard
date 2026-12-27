@@ -11,6 +11,7 @@
 
 #if ROBOT_BOARD_ROLE == BOARD_ROLE_CHASSIS
 #include "chassis_omni.h"
+#include "power.h"
 #include "referee.h"
 #else
 #include "gimbal.h"
@@ -55,14 +56,28 @@ static void PublishLowerBoardSnapshots(void)
     };
     BoardLinkPublishRefereeState(&referee_state);
 
-    /* index = 3: 底盘就绪（初始化 + 轮电机编码器在线 + 底盘 IMU 就绪），上板据此放行遥感输入。 */
+    /* index = 3: 底盘就绪（初始化 + 轮电机编码器在线 + 底盘 IMU 就绪 + 超电可加速标志）。 */
     BoardChassisReadiness_t readiness = {0};
     if (ChassisReadStatus(&chassis_status)) {
         if (chassis_status.initialized) readiness.flags |= CHASSIS_READY_INITIALIZED;
         if (chassis_status.motors_online) readiness.flags |= CHASSIS_READY_MOTORS_ONLINE;
         if (chassis_status.imu_ready) readiness.flags |= CHASSIS_READY_IMU;
     }
+    const PowerEnergyStatus *energy = PowerEnergyGetDebug();
+    if (energy != NULL && energy->cap_feedback_valid) {
+        if (energy->power_tier == POWER_TIER_RECHARGE) {
+            readiness.flags |= CHASSIS_READY_CAP_RECHARGE;
+        } else {
+            readiness.flags |= CHASSIS_READY_CAP_BOOST_OK;
+        }
+    }
     BoardLinkPublishChassisReadiness(&readiness);
+
+    /* 同步上板下发的超电加速使能标志位到下板能量环。 */
+    BoardUpperState_t upper = {0};
+    const bool upper_valid = BoardLinkGetUpperState(&upper);
+    PowerEnergySetBoostEnabled(
+        (upper_valid && (upper.flags & UPPER_CAP_BOOST_ENABLED) != 0U) ? 1U : 0U);
 }
 #else
 /* 收集上板（云台+发射机构）状态快照，写入板间链路发送缓存（index = 2，20 ms 错峰发送）。 */

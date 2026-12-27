@@ -160,10 +160,32 @@
 #define CHASSIS_SPIN_WZ_MAX (7.5398224f)      /* 1.2 转/秒 */
 #define CHASSIS_SPIN_WZ_AMPLITUDE (2.5132741f)
 #define CHASSIS_SPIN_PERIOD_S (3.0f)
-#define CHASSIS_SPIN_SLEW_RATE (10.0f) /* 0->14 rad/s 约 1.4 s 起满速，起步干脆吃满超电爆发 */
+#define CHASSIS_SPIN_SLEW_RATE (10.0f) /* 档位1(超电加速)小陀螺斜坡 */
 #define CHASSIS_SPIN_TRANSLATION_LEAD_S (0.030f) /* 小陀螺平移坐标变换相位超前补偿(s)，抵消偏左漂移 */
-#define CHASSIS_SPIN_WZ (14.0f) /* 拉高恒速小陀螺目标(14.0 rad/s)，完全交由下板功率环+超电动态吃满 */
-#define CHASSIS_SPIN_MAX_SPEED (2.8f)  // 小陀螺车体系平移目标合速度，m/s
+#define CHASSIS_SPIN_WZ (12.5f) /* 档位1(超电加速)原地小陀螺目标：12.5 rad/s (1.99 转/秒) */
+#define CHASSIS_SPIN_MOVE_WZ (7.0f) /* 档位1(超电加速)3 m/s 移动时小陀螺动态让速下限 */
+#define CHASSIS_SPIN_MOVE_FULL_SPEED_M_S (3.0f) /* 档位1达到该平移速度时让速至 CHASSIS_SPIN_MOVE_WZ */
+#define CHASSIS_SPIN_MAX_SPEED (3.0f)  // 档位1(超电加速)小陀螺车体系平移目标合速度，m/s
+
+/* 三档位底盘运动参数表：
+ * - 蓄能挡(RECHARGE，65W 快充)：超电 <30% 进、>70% 出，低速省电快充；
+ * - 普通挡(NORMAL，100W 巡航)：电量充足但不开超电爆发；
+ * - 爆发挡(BOOST，300W 全开)：按 C 键开启超电放电加速。 */
+#define CHASSIS_RECHARGE_RC_MAX_SPEED    (1.8f)  /* 蓄能挡平移上限 (m/s) */
+#define CHASSIS_RECHARGE_SPIN_WZ         (7.0f)  /* 蓄能挡原地小陀螺 (rad/s，实测仅 ~35W，留 >=65W 快充) */
+#define CHASSIS_RECHARGE_SPIN_MOVE_WZ    (5.0f)  /* 蓄能挡移动时小陀螺让速下限 (rad/s) */
+#define CHASSIS_RECHARGE_SPIN_MAX_SPEED  (1.4f)  /* 蓄能挡小陀螺平移上限 (m/s) */
+#define CHASSIS_RECHARGE_SPIN_SLEW_RATE  (5.0f)  /* 蓄能挡小陀螺起停斜坡 (rad/s^2) */
+#define CHASSIS_NORMAL_RC_MAX_SPEED      (2.2f)  /* 普通挡平移上限 (m/s) */
+#define CHASSIS_NORMAL_SPIN_WZ           (9.5f)  /* 普通挡原地小陀螺 (rad/s) */
+#define CHASSIS_NORMAL_SPIN_MOVE_WZ      (6.0f)  /* 普通挡移动时小陀螺让速下限 (rad/s) */
+#define CHASSIS_NORMAL_SPIN_MAX_SPEED    (1.8f)  /* 普通挡小陀螺平移上限 (m/s) */
+#define CHASSIS_NORMAL_SPIN_SLEW_RATE    (6.0f)  /* 普通挡小陀螺起停斜坡 (rad/s^2) */
+#define CHASSIS_BOOST_RC_MAX_SPEED       CHASSIS_RC_MAX_SPEED
+#define CHASSIS_BOOST_SPIN_WZ            CHASSIS_SPIN_WZ
+#define CHASSIS_BOOST_SPIN_MOVE_WZ       CHASSIS_SPIN_MOVE_WZ
+#define CHASSIS_BOOST_SPIN_MAX_SPEED     CHASSIS_SPIN_MAX_SPEED
+#define CHASSIS_BOOST_SPIN_SLEW_RATE     CHASSIS_SPIN_SLEW_RATE
 #define CHASSIS_SPIN_COMMAND_MAX (CHASSIS_SPIN_WZ_MAX + MAX_OUT_CHASSIS_YAW_RATE)
 #define CHASSIS_SPIN_EXIT_RATE (0.15f)  // 退出旋转后降至此角速度以内才捕获新航向
 #define CHASSIS_YAW_RATE_PERIOD_MS 10U
@@ -272,7 +294,12 @@
 #define MAX_OUT_GIMBAL_YAW_VELOCITY (30000.0f)
 
 /*-------------------- Double yaw --------------------*/
-/* 上板GM6020小Yaw参数；大Yaw由CAN2对板控制。 */
+/* 上板GM6020小Yaw参数；大Yaw由CAN2对板控制。
+ * DOUBLE_YAW_SMALL_USE_CURRENT_MODE=1：GM6020 电流控制模式（0x1FE/0x2FE，[-16384,16384] 对应 ±3 A）；
+ * 置 0 可一键切回传统电压控制模式（0x1FF/0x2FF）。 */
+#ifndef DOUBLE_YAW_SMALL_USE_CURRENT_MODE
+#define DOUBLE_YAW_SMALL_USE_CURRENT_MODE 1
+#endif
 #define DOUBLE_YAW_SMALL_CAN 1U
 #define DOUBLE_YAW_SMALL_ID 4U
 #define DOUBLE_YAW_SMALL_DIRECTION 1
@@ -311,6 +338,19 @@
 #define DOUBLE_YAW_ANGLE_KI 0.0f// 角度环 Ki
 #define DOUBLE_YAW_ANGLE_KD 1.0f// 角度环 Kd（由 10ms 的 5.0 按 2ms 周期等比折算）
 #define DOUBLE_YAW_ANGLE_IOUT_MAX 0.55f// 角度环积分限幅
+#if DOUBLE_YAW_SMALL_USE_CURRENT_MODE
+/* 电流模式满量程 16384 (±3 A)，且电调内部 FOC 电流环无反电动势阻尼，增益按原电压模式约 0.5x 保守起调。 */
+#define DOUBLE_YAW_SPEED_KP 1800.0f// 速度环 Kp（电流模式）
+#define DOUBLE_YAW_SPEED_KI 0.35f// 速度环 Ki（电流模式，2ms 周期）
+#define DOUBLE_YAW_SPEED_KD 0.0f// 速度环 Kd
+#define DOUBLE_YAW_VOLTAGE_MAX 15000.0f// 电流指令限幅（<= 16384）
+//回零标定（电流模式）
+#define DOUBLE_YAW_SPEED_IOUT_MAX 1500.0f
+#define DOUBLE_YAW_HOME_SPEED_KP 650.0f
+#define DOUBLE_YAW_HOME_SPEED_KI_S 8000.0f
+#define DOUBLE_YAW_HOME_SPEED_IOUT_MAX 2500.0f
+#define DOUBLE_YAW_HOME_OUTPUT_SLEW 35000.0f
+#else
 #define DOUBLE_YAW_SPEED_KP 3700.0f// 速度环 Kp
 #define DOUBLE_YAW_SPEED_KI 0.6f// 速度环 Ki（由 10ms 的 3.0 按 2ms 周期等比折算）
 #define DOUBLE_YAW_SPEED_KD 0.0f// 速度环 Kd
@@ -323,6 +363,7 @@
 #define DOUBLE_YAW_HOME_SPEED_KI_S 15000.0f
 #define DOUBLE_YAW_HOME_SPEED_IOUT_MAX 4500.0f
 #define DOUBLE_YAW_HOME_OUTPUT_SLEW 60000.0f
+#endif
 #define DOUBLE_YAW_HOME_MAX_RATE 1.95f
 #define DOUBLE_YAW_HOME_KP 6.0f
 #define DOUBLE_YAW_HOME_TOLERANCE_RAD 0.052359878f

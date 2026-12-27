@@ -42,6 +42,41 @@ extern "C" {
 #ifndef POWER_ENERGY_BUFFER_GUARD_COEFF
 #define POWER_ENERGY_BUFFER_GUARD_COEFF 0.85f
 #endif
+#ifndef POWER_ENERGY_CAP_PRECHARGE_ENTER_RAW
+/* 0x051 cap_energy <= 64 (~25%) 进入预充保护，限制底盘功率给超电留出稳定充电电流。 */
+#define POWER_ENERGY_CAP_PRECHARGE_ENTER_RAW 64U
+#endif
+#ifndef POWER_ENERGY_CAP_PRECHARGE_EXIT_RAW
+/* 0x051 cap_energy >= 115 (~45%) 解除预充保护，恢复满额超电放电（迟滞防反复横跳）。 */
+#define POWER_ENERGY_CAP_PRECHARGE_EXIT_RAW 115U
+#endif
+#ifndef POWER_ENERGY_CAP_PRECHARGE_COEFF
+/* 预充保护期底盘功率上限系数（100 W 裁判时限 65 W，至少留 35 W 给超电充电）。 */
+#define POWER_ENERGY_CAP_PRECHARGE_COEFF 0.65f
+#endif
+#ifndef POWER_ENERGY_CAP_BOOST_EXIT_RAW
+/* 0x051 cap_energy < 77 (约 30%) 时自动退出超电爆发并进入蓄能挡。 */
+#define POWER_ENERGY_CAP_BOOST_EXIT_RAW 77U
+#endif
+#ifndef POWER_ENERGY_CAP_RECHARGE_ENTER_RAW
+/* 蓄能挡进入阈值：cap_energy < 77 (<= 76, 约 29.8% < 30%) 进入蓄能快充。 */
+#define POWER_ENERGY_CAP_RECHARGE_ENTER_RAW 77U
+#endif
+#ifndef POWER_ENERGY_CAP_RECHARGE_EXIT_RAW
+/* 蓄能挡退出阈值：cap_energy > 178 (>= 179, 约 70.2% > 70%) 退出蓄能回到普通挡。 */
+#define POWER_ENERGY_CAP_RECHARGE_EXIT_RAW 178U
+#endif
+#ifndef POWER_ENERGY_CAP_RECHARGE_COEFF
+/* 蓄能挡底盘功率上限系数（100 W 裁判时限 65 W，至少留 35 W 给超电快充）。 */
+#define POWER_ENERGY_CAP_RECHARGE_COEFF 0.65f
+#endif
+
+typedef enum
+{
+    POWER_TIER_RECHARGE = 0U, /* 蓄能挡：<30% 进、>70% 出，底盘限功 65% 快充 */
+    POWER_TIER_NORMAL   = 1U, /* 普通挡：吃满 100% 裁判功率上限 */
+    POWER_TIER_BOOST    = 2U  /* 爆发挡：裁判上限 + 超电放电（300 W） */
+} PowerEnergyTier_e;
 
 /* 在线 RLS 辨识门控与物理夹紧参数。 */
 #ifndef POWER_RLS_INIT_DELTA
@@ -144,6 +179,8 @@ typedef struct
     uint8_t referee_feedback_valid;
     uint8_t using_cap_energy;
     uint8_t boost_enabled;
+    uint8_t cap_precharge_guard;
+    uint8_t power_tier; /* PowerEnergyTier_e: 0=蓄能, 1=普通, 2=爆发 */
     float rls_k1;
     float rls_k2;
     uint32_t rls_update_count;
@@ -194,6 +231,19 @@ float PowerEnergyApplyBufferGuard(
     float base_power_w,
     uint16_t energy_buffer_j,
     uint8_t referee_valid);
+
+/* Hysteresis precharge/low-energy guard for supercap: limits chassis power while charging. */
+uint8_t PowerEnergyUpdatePrechargeGuard(
+    uint8_t *guard_active,
+    uint8_t *ever_ready,
+    uint8_t cap_energy,
+    uint8_t cap_valid);
+
+/* Three-tier recharge hysteresis state machine: enter <30% (<77), exit >70% (>178). */
+uint8_t PowerEnergyUpdateRechargeTier(
+    uint8_t *recharge_active,
+    uint8_t cap_energy,
+    uint8_t cap_valid);
 
 /* Project adapter. Called after ChassisConsole() and before ChassisSendCmd(). */
 void ChassisPowerLimit(void);

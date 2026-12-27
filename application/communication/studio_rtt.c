@@ -16,9 +16,8 @@ static StaticTask_t task;
 static char up[8192], down[512];
 static rm_rtt_segger_io_t adapter = {1};
 
-/* 无线 DAPLink 偶发抖动可能超过 200 ms：普通只读遥测保活放宽到 1500 ms，
- * 遥测周期设为 35 ms (~28 Hz) 留足无线带宽余量；扫频安全看门狗仍在 rm_rtt_core.c 中严格锁死 200 ms。 */
-#define STUDIO_TELEMETRY_HEARTBEAT_TIMEOUT_MS 1500U
+/* 遥测周期设为 35 ms (~28 Hz) 留足无线带宽余量；
+ * 新版只读监控 SDK (1c6baa9+) 已剥离控制心跳与在线整定，仅在 announced 后周期发布遥测。 */
 #define STUDIO_TELEMETRY_PERIOD_MS 35U
 
 /* 线程安全的日志桥接环形队列（放在 CCMRAM，避免占主 RAM）：
@@ -242,9 +241,8 @@ static void StudioTask(void *argument)
         const uint32_t now = HAL_GetTick();
         rm_rtt_poll(&link_ctx, now);
         FlushLogs();
-        if (link_ctx.announced && link_ctx.heartbeat_seen &&
-            now - link_ctx.last_heartbeat_ms <= STUDIO_TELEMETRY_HEARTBEAT_TIMEOUT_MS &&
-            now - previous >= STUDIO_TELEMETRY_PERIOD_MS) {
+        if (link_ctx.announced &&
+            (uint32_t)(now - previous) >= STUDIO_TELEMETRY_PERIOD_MS) {
             previous = now;
             taskENTER_CRITICAL();
             ReadBoard();

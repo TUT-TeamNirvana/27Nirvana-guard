@@ -468,8 +468,9 @@ static void LogDiag(void)
         GetSupCapSnapshot(&cap);
         /* 精简字段保证整行 <120B 不被 RTT 日志槽截断；功率按 0.1W、k1/k2 按 1e-3 整数打印。 */
         LOGINFO(
-            "[power] st=%u fl=%02X e=%u p=%ld ref=%ld buf=%u pmx=%ld pre=%ld pst=%ld lim=%u k1=%ld k2=%ld rn=%lu",
+            "[power] st=%u fl=%02X e=%u tier=%u bst=%u p=%ld ref=%ld buf=%u pmx=%ld pre=%ld pst=%ld lim=%u k1=%ld k2=%ld",
             (unsigned)cap.state, (unsigned)en->cap_status_flags, (unsigned)en->cap_energy,
+            (unsigned)en->power_tier, (unsigned)en->boost_enabled,
             (long)(en->measured_chassis_power_w * 10.0f),
             (long)(en->referee_power_limit_w * 10.0f),
             (unsigned)en->referee_energy_buffer,
@@ -478,8 +479,7 @@ static void LogDiag(void)
             (long)(pw->power_after_w * 10.0f),
             (unsigned)pw->limited,
             (long)(en->rls_k1 * 1000.0f),
-            (long)(en->rls_k2 * 1000.0f),
-            (unsigned long)en->rls_update_count);
+            (long)(en->rls_k2 * 1000.0f));
     }
 #endif
 }
