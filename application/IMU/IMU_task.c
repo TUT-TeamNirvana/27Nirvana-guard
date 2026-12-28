@@ -257,17 +257,38 @@ void IMU_task(void const * pvParameters)
         previous_sample_cycles = sample_cycles;
         have_sample = true;
 
-        if(accel_update_flag & (1 << IMU_UPDATE_SHFITS))
+        uint8_t accel_frame[SPI_DMA_ACCEL_LENGHT];
+        bool accel_fresh = false;
+        mask = __get_PRIMASK();
+        __disable_irq();
+        if ((accel_update_flag & (1U << IMU_UPDATE_SHFITS)) &&
+            !(accel_update_flag & (1U << IMU_SPI_SHFITS)))
         {
-            accel_update_flag &= ~(1 << IMU_UPDATE_SHFITS);
-            BMI088_accel_read_over(accel_dma_rx_buf + BMI088_ACCEL_RX_BUF_DATA_OFFSET, bmi088_real_data.accel, &bmi088_real_data.time);
-
+            memcpy(accel_frame, accel_dma_rx_buf, sizeof(accel_frame));
+            accel_update_flag &= ~(1U << IMU_UPDATE_SHFITS);
+            accel_fresh = true;
+        }
+        __set_PRIMASK(mask);
+        if (accel_fresh)
+        {
+            BMI088_accel_read_over(accel_frame + BMI088_ACCEL_RX_BUF_DATA_OFFSET, bmi088_real_data.accel, &bmi088_real_data.time);
         }
 
-        if(accel_temp_update_flag & (1 << IMU_UPDATE_SHFITS))
+        uint8_t temp_frame[SPI_DMA_ACCEL_TEMP_LENGHT];
+        bool temp_fresh = false;
+        mask = __get_PRIMASK();
+        __disable_irq();
+        if ((accel_temp_update_flag & (1U << IMU_UPDATE_SHFITS)) &&
+            !(accel_temp_update_flag & (1U << IMU_SPI_SHFITS)))
         {
-            accel_temp_update_flag &= ~(1 << IMU_UPDATE_SHFITS);
-            BMI088_temperature_read_over(accel_temp_dma_rx_buf + BMI088_ACCEL_RX_BUF_DATA_OFFSET, &bmi088_real_data.temp);
+            memcpy(temp_frame, accel_temp_dma_rx_buf, sizeof(temp_frame));
+            accel_temp_update_flag &= ~(1U << IMU_UPDATE_SHFITS);
+            temp_fresh = true;
+        }
+        __set_PRIMASK(mask);
+        if (temp_fresh)
+        {
+            BMI088_temperature_read_over(temp_frame + BMI088_ACCEL_RX_BUF_DATA_OFFSET, &bmi088_real_data.temp);
             imu_temp_control(bmi088_real_data.temp);
         }
         

@@ -840,67 +840,95 @@ static void UsbSendData(void)
 #if ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL && !PC_LINK_ENABLE
 static void UsbReceiveData(void)
 {
-    static uint32_t len = USB_RECEIVE_LEN;
-    static uint8_t * rx_data_start_address = USB_RX_BUF;  // 接收数据包时存放于缓存区的起始位置
-    static uint8_t * rx_data_end_address;  // 接收数据包时存放于缓存区的结束位置
+    static size_t rx_buffered_len = 0U;
+    if (rx_buffered_len >= USB_RX_DATA_SIZE) {
+        rx_buffered_len = 0U;
+    }
+
+    const size_t avail = USB_RX_DATA_SIZE - rx_buffered_len;
+    uint32_t len = (uint32_t)((avail < USB_RECEIVE_LEN) ? avail : USB_RECEIVE_LEN);
+    USB_Receive(USB_RX_BUF + rx_buffered_len, &len);
+    if (len > avail) {
+        len = (uint32_t)avail;
+    }
+
+    const size_t total_len = rx_buffered_len + (size_t)len;
     uint8_t * sof_address = USB_RX_BUF;
+    uint8_t * const rx_data_end_address = USB_RX_BUF + total_len;
 
-    // 计算数据包的结束位置
-    rx_data_end_address = rx_data_start_address + USB_RECEIVE_LEN;
-    // 读取数据
-    USB_Receive(rx_data_start_address, &len);  // Read data into the buffer
-
-    while (sof_address <= rx_data_end_address) {  // 解析缓冲区中的所有数据包
-        // 寻找帧头位置
-        while (*(sof_address) != RECEIVE_SOF && (sof_address <= rx_data_end_address)) {
+    while (sof_address < rx_data_end_address) {
+        while (sof_address < rx_data_end_address && *sof_address != RECEIVE_SOF) {
             sof_address++;
         }
-        // 判断是否超出接收数据范围
-        if (sof_address > rx_data_end_address) {
-            break;  // 退出循环
+        if (sof_address >= rx_data_end_address) {
+            break;
         }
-        // 检查CRC8校验
-        bool crc8_ok = verify_CRC8_check_sum(sof_address, HEADER_SIZE);
-        if (crc8_ok) {
-            uint8_t data_len = sof_address[1];
-            uint8_t data_id = sof_address[2];
-            // 检查整包CRC16校验 4: header size, 2: crc16 size
-            bool crc16_ok = verify_CRC16_check_sum(sof_address, 4 + data_len + 2);
-            if (crc16_ok) {
-                switch (data_id) {
-                    case ROBOT_CMD_DATA_RECEIVE_ID: {
+
+        const size_t remain = (size_t)(rx_data_end_address - sof_address);
+        if (remain < HEADER_SIZE) {
+            break;
+        }
+
+        if (!verify_CRC8_check_sum(sof_address, HEADER_SIZE)) {
+            sof_address++;
+            continue;
+        }
+
+        const uint8_t data_len = sof_address[1];
+        const uint8_t data_id = sof_address[2];
+        const size_t frame_len = (size_t)HEADER_SIZE + (size_t)data_len + 2U;
+        if (frame_len > USB_RX_DATA_SIZE) {
+            sof_address++;
+            continue;
+        }
+        if (remain < frame_len) {
+            break;
+        }
+
+        if (verify_CRC16_check_sum(sof_address, (uint32_t)frame_len)) {
+            switch (data_id) {
+                case ROBOT_CMD_DATA_RECEIVE_ID: {
+                    if (frame_len == sizeof(ReceiveDataRobotCmd_s)) {
                         memcpy(&RECEIVE_ROBOT_CMD_DATA, sof_address, sizeof(ReceiveDataRobotCmd_s));
-                    } break;
-                    case PID_DEBUG_DATA_RECEIVE_ID: {
+                    }
+                } break;
+                case PID_DEBUG_DATA_RECEIVE_ID: {
+                    if (frame_len == sizeof(ReceiveDataPidDebug_s)) {
                         memcpy(&RECEIVE_PID_DEBUG_DATA, sof_address, sizeof(ReceiveDataPidDebug_s));
-                    } break;
-                    case VIRTUAL_RC_DATA_RECEIVE_ID: {
+                    }
+                } break;
+                case VIRTUAL_RC_DATA_RECEIVE_ID: {
+                    if (frame_len == sizeof(ReceiveDataVirtualRc_s)) {
                         memcpy(
                             &RECEIVE_VIRTUAL_RC_DATA, sof_address, sizeof(ReceiveDataVirtualRc_s));
-                    } break;
-                    default:
-                        break;
-                }
-                if (*((uint32_t *)(&sof_address[4])) > LATEST_RX_TIMESTAMP) {
-                    LATEST_RX_TIMESTAMP = *((uint32_t *)(&sof_address[4]));
+                    }
+                } break;
+                default:
+                    break;
+            }
+            if (frame_len >= (size_t)HEADER_SIZE + sizeof(uint32_t) + 2U) {
+                uint32_t rx_ts = 0U;
+                memcpy(&rx_ts, &sof_address[4], sizeof(rx_ts));
+                if (rx_ts > LATEST_RX_TIMESTAMP) {
+                    LATEST_RX_TIMESTAMP = rx_ts;
                     RECEIVE_TIME = HAL_GetTick();
                 }
             }
-            sof_address += (data_len + HEADER_SIZE + 2);
-        } else {  //CRC8校验失败，移动到下一个字节
+            sof_address += frame_len;
+        } else {
             sof_address++;
         }
     }
-    // 更新下一次接收数据的起始位置
-    if (sof_address > rx_data_start_address + USB_RECEIVE_LEN) {
-        // 缓冲区中没有剩余数据，下次接收数据的起始位置为缓冲区的起始位置
-        rx_data_start_address = USB_RX_BUF;
+
+    const size_t remaining_data_len =
+        (sof_address < rx_data_end_address) ? (size_t)(rx_data_end_address - sof_address) : 0U;
+    if (remaining_data_len > 0U && remaining_data_len < USB_RX_DATA_SIZE) {
+        if (sof_address != USB_RX_BUF) {
+            memmove(USB_RX_BUF, sof_address, remaining_data_len);
+        }
+        rx_buffered_len = remaining_data_len;
     } else {
-        uint16_t remaining_data_len = USB_RECEIVE_LEN - (sof_address - rx_data_start_address);
-        // 缓冲区中有剩余数据，下次接收数据的起始位置为缓冲区中剩余数据的起始位置
-        rx_data_start_address = USB_RX_BUF + remaining_data_len;
-        // 将剩余数据移到缓冲区的起始位置
-        memcpy(USB_RX_BUF, sof_address, remaining_data_len);
+        rx_buffered_len = 0U;
     }
 }
 #endif

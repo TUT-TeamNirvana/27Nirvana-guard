@@ -47,14 +47,13 @@
  * - 追随模式直接以小 Yaw 编码器角为误差，经单处连续软死区后做比例控制；
  * - 去掉 10ms 离散伪微分(-Kd*v)与死区反向急刹，靠驱动器内部速度环提供阻尼；
  * - 对前馈做一阶低通、对最终速度指令做加速度限幅，适配大 Yaw 载弹大惯量。 */
-#define BIG_YAW_ANGLE_KP 2.2f
-/* 追随模式平方根制动包络减速度（rad/s^2）：大误差时提前按 7 rad/s^2 柔和减速收尾，
- * 配合 13.5 rad/s^2 减速斜坡上限，兼顾跟手速度与不拍出大惯量机械回弹晃荡。 */
+#define BIG_YAW_ANGLE_KP 3.5f
+/* 追随模式平方根制动包络减速度（rad/s^2）：大误差时提前按制动包络柔和减速收尾，
+ * 配合减速斜坡上限，兼顾跟手速度与不拍出大惯量机械回弹晃荡。 */
 #define BIG_YAW_FOLLOW_BRAKE_ACCEL_RAD_S2 12.0f
 #define BIG_YAW_SPEED_MAX_RAD_S 20.0f
-/* 速度前馈增益（0.25：MIT 速度态无内部积分，死区外保留适度小 Yaw 速度前馈兼顾跟手，
- * 死区内仍被门控归零并走 MIT 位置锁死，抑制双轴耦合共振）。 */
-#define BIG_YAW_RATE_FF_KV 0.25f
+/* 速度前馈增益（0.45：手动模式更跟手；自瞄反小陀螺模式下由 vision_mode 强制归零）。 */
+#define BIG_YAW_RATE_FF_KV 0.45f
 /* 手动/视觉前馈限幅，与大 Yaw 输出上限 BIG_YAW_SPEED_MAX_RAD_S 解耦。 */
 #define BIG_YAW_RATE_FF_MAX_RAD_S 12.0f
 /* 小陀螺底盘反向补偿上限（rad/s），放宽至 14.5 以匹配拉高后的小陀螺目标。 */
@@ -80,6 +79,19 @@
 #define BIG_YAW_FF_LPF_TAU_S 0.15f
 /* 追随模式小 Yaw 编码器角误差一阶低通时间常数（s），滤除高频微振进入大 Yaw 比例项。 */
 #define BIG_YAW_ANGLE_ERR_LPF_TAU_S 0.04f
+/* 自瞄反小陀螺专用抗甩动档位（vision_mode == true）：
+ * - 宽死区（24° 唤醒 / 14° 退出 / 12° 基准）让小 Yaw 独自吃掉敌方小陀螺高频切板；
+ * - 0.20 s（~0.8 Hz）重低通只跟敌方平均方位，滤平 2~4 Hz 切板；
+ * - 6/8 rad/s^2 低加速度柔和托底（惯性冲击降至手动的 1/4）；
+ * - 视觉速度前馈在自瞄态强制为 0；我方底盘小陀螺反向补偿仍走独立直通通道不受限。 */
+#define BIG_YAW_VISION_SOFT_DEADBAND_RAD 0.41887902f        /* 24.0° */
+#define BIG_YAW_VISION_FOLLOW_EXIT_DEADBAND_RAD 0.24434610f /* 14.0° */
+#define BIG_YAW_VISION_FOLLOW_REF_DEADBAND_RAD 0.20943951f  /* 12.0° */
+#define BIG_YAW_VISION_ANGLE_ERR_LPF_TAU_S 0.20f
+#define BIG_YAW_VISION_ANGLE_KP 1.6f
+#define BIG_YAW_VISION_FOLLOW_BRAKE_ACCEL_RAD_S2 8.0f
+#define BIG_YAW_VISION_ACCEL_MAX_RAD_S2 6.0f
+#define BIG_YAW_VISION_DECEL_MAX_RAD_S2 8.0f
 /* 底盘实测 IMU 角加速度超前补偿（方案 2）：v_comp = -wz_imu - K_lead * alpha_imu_lpf，
  * 配合下板 2ms(500Hz) 上报，兼顾主动小陀螺变速与被动受撞击角加速度补偿。 */
 #define BIG_YAW_CHASSIS_ACCEL_LEAD_S 0.04f
@@ -100,23 +112,44 @@ _Static_assert(BIG_YAW_FOLLOW_BRAKE_ACCEL_RAD_S2 >= 0.0f, "follow brake accel mu
 _Static_assert(BIG_YAW_ACCEL_MAX_RAD_S2 > 0.0f, "accel limit must be positive");
 _Static_assert(BIG_YAW_DECEL_MAX_RAD_S2 >= BIG_YAW_ACCEL_MAX_RAD_S2,
                "decel limit must be at least accel limit");
+_Static_assert(BIG_YAW_VISION_SOFT_DEADBAND_RAD >= 0.0f &&
+               BIG_YAW_VISION_FOLLOW_EXIT_DEADBAND_RAD >= 0.0f &&
+               BIG_YAW_VISION_FOLLOW_EXIT_DEADBAND_RAD <= BIG_YAW_VISION_SOFT_DEADBAND_RAD &&
+               BIG_YAW_VISION_FOLLOW_REF_DEADBAND_RAD >= 0.0f &&
+               BIG_YAW_VISION_FOLLOW_REF_DEADBAND_RAD <= BIG_YAW_VISION_FOLLOW_EXIT_DEADBAND_RAD,
+               "vision deadbands must satisfy 0 <= ref <= exit <= soft");
+_Static_assert(BIG_YAW_VISION_SOFT_DEADBAND_RAD + BIG_YAW_FOLLOW_REBOUND_MARGIN_RAD < 1.12f,
+               "vision wake threshold must stay strictly below small yaw soft-limit redline");
+_Static_assert(BIG_YAW_VISION_ANGLE_KP > 0.0f &&
+               BIG_YAW_VISION_FOLLOW_BRAKE_ACCEL_RAD_S2 >= 0.0f &&
+               BIG_YAW_VISION_ANGLE_ERR_LPF_TAU_S >= 0.0f,
+               "vision follow gains and lpf tau must be valid");
+_Static_assert(BIG_YAW_VISION_ACCEL_MAX_RAD_S2 > 0.0f &&
+               BIG_YAW_VISION_DECEL_MAX_RAD_S2 >= BIG_YAW_VISION_ACCEL_MAX_RAD_S2,
+               "vision decel limit must be at least vision accel limit");
 /* 大 Yaw MIT 控制参数：驱动器侧 kp 恒为 0（彻底规避 DM4310 ±4π 多圈退绕暴踹），
- * 死区停稳后由上板按单圈 WrapAngle 计算位置锁死力矩输出到 set.tor，锁位阻尼 kd=1.5、运动阻尼 kd=0.8。 */
-#define BIG_YAW_MIT_HOLD_KP 30.0f
+ * 死区停稳后由上板按单圈 WrapAngle 计算位置锁死力矩输出到 set.tor，强化锁位刚度与驱动器无延迟阻尼。 */
+#define BIG_YAW_MIT_HOLD_KP 42.0f
 #define BIG_YAW_MIT_HOLD_TOR_MAX 6.0f
-#define BIG_YAW_MIT_HOLD_KD 1.5f
-#define BIG_YAW_MIT_VEL_KD 1.2f
-/* MIT 速度态开环速度前馈 + 温和纯积分（彻底取消 Kp_v=1.2 吃 10ms 延迟 fdb.vel 导致的啸叫；
+#define BIG_YAW_MIT_HOLD_KD 1.8f
+#define BIG_YAW_MIT_VEL_KD 1.6f
+/* MIT 速度态开环速度前馈 + 温和纯积分（彻底取消 Kp_v 吃 ~10ms 延迟 fdb.vel 导致的啸叫；
  * 进死区刹车与锁位瞬间立刻清零积分）。 */
-#define BIG_YAW_MIT_VEL_TOR_FF 0.35f
+#define BIG_YAW_MIT_VEL_TOR_FF 0.40f
 #define BIG_YAW_MIT_VEL_TOR_KP 0.0f
-#define BIG_YAW_MIT_VEL_TOR_KI 3.5f
+#define BIG_YAW_MIT_VEL_TOR_KI 4.5f
 #define BIG_YAW_MIT_VEL_TOR_IOUT_MAX 4.5f
 #define BIG_YAW_MIT_VEL_TOR_MAX 8.5f
 #define BIG_YAW_MIT_HOLD_KP_RAMP_S 0.10f
-#define BIG_YAW_MIT_HOLD_ENTER_VEL_RAD_S 0.10f
+#define BIG_YAW_MIT_HOLD_ENTER_VEL_RAD_S 0.25f
 #define BIG_YAW_MIT_HOLD_ENTER_CMD_RAD_S 0.05f
 #define BIG_YAW_MIT_HOLD_CHASSIS_EXIT_RAD_S 0.05f
+#define BIG_YAW_MIT_HOLD_CHASSIS_BREAK_RAD_S 0.25f
+#define BIG_YAW_MIT_HOLD_EXIT_DEBOUNCE_S 0.030f
+#define BIG_YAW_REACT_TOR_FF_K 0.65f
+#define BIG_YAW_REACT_TOR_FF_MAX_NM 2.0f
+#define BIG_YAW_REACT_TOR_LPF_TAU_S 0.010f
+#define BIG_YAW_SMALL_CUR_RAW_TO_NM ((3.0f / 16384.0f) * 0.741f)
 #define BIG_YAW_MIT_POS_GUARD_RAD 0.30f
 #define BIG_YAW_MIT_POS_MAX_ERR_RAD 0.50f
 #define BIG_YAW_HOME_MIN_RATE_RAD_S 0.35f
@@ -138,6 +171,17 @@ _Static_assert(BIG_YAW_MIT_VEL_TOR_IOUT_MAX > 0.0f &&
 _Static_assert(BIG_YAW_MIT_VEL_TOR_MAX > 0.0f && BIG_YAW_MIT_VEL_TOR_MAX <= 10.0f,
                "MIT vel torque max must be within (0, 10]");
 _Static_assert(BIG_YAW_MIT_HOLD_KP_RAMP_S >= 0.0f, "MIT hold kp ramp must be non-negative");
+_Static_assert(BIG_YAW_MIT_HOLD_CHASSIS_BREAK_RAD_S >= BIG_YAW_MIT_HOLD_CHASSIS_EXIT_RAD_S,
+               "MIT hold break threshold must be >= exit/enter threshold");
+_Static_assert(BIG_YAW_MIT_HOLD_EXIT_DEBOUNCE_S >= 0.0f,
+               "MIT hold exit debounce must be non-negative");
+_Static_assert(BIG_YAW_REACT_TOR_FF_K >= 0.0f && BIG_YAW_REACT_TOR_FF_K <= 1.0f,
+               "reaction torque ff gain must be within [0, 1]");
+_Static_assert(BIG_YAW_REACT_TOR_FF_MAX_NM >= 0.0f &&
+               BIG_YAW_REACT_TOR_FF_MAX_NM <= BIG_YAW_MIT_HOLD_TOR_MAX,
+               "reaction torque ff max must be within [0, BIG_YAW_MIT_HOLD_TOR_MAX]");
+_Static_assert(BIG_YAW_REACT_TOR_LPF_TAU_S >= 0.0f,
+               "reaction torque lpf tau must be non-negative");
 _Static_assert(BIG_YAW_MIT_POS_GUARD_RAD > 0.0f && BIG_YAW_MIT_POS_MAX_ERR_RAD > 0.0f,
                "MIT pos guard and max err must be positive");
 _Static_assert(BIG_YAW_FF_LPF_TAU_S >= 0.0f, "ff lpf tau must be non-negative");

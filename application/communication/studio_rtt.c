@@ -4,20 +4,22 @@
 #include "task.h"
 #include "SEGGER_RTT.h"
 #include "rm_rtt_link.h"
+#include "studio_params.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
-/* 只注册遥测。控制任务不等待上位机，也不处理工作台命令。 */
+/* 只读监控版：仅注册遥测与只读 PID 快照。控制任务不等待上位机，也不处理写参或扫频。 */
 static rm_rtt_t link_ctx __attribute__((section(".ccmram")));
 static StackType_t stack[1536] __attribute__((section(".ccmram")));
 static StaticTask_t task;
 static char up[8192], down[512];
 static rm_rtt_segger_io_t adapter = {1};
+static float ro_params[RM_RTT_MAX_PARAMS];
 
 /* 遥测周期设为 35 ms (~28 Hz) 留足无线带宽余量；
- * 新版只读监控 SDK (1c6baa9+) 已剥离控制心跳与在线整定，仅在 announced 后周期发布遥测。 */
+ * 新版只读监控 SDK (8e54fc3+) 在握手与每次开始录制时自动回传只读 PID 快照。 */
 #define STUDIO_TELEMETRY_PERIOD_MS 35U
 
 /* 线程安全的日志桥接环形队列（放在 CCMRAM，避免占主 RAM）：
@@ -100,6 +102,14 @@ static void FlushLogs(void)
     }
 }
 
+static int RegisterRoParam(uint16_t id, const char *name, const char *unit,
+                           size_t idx, float lo, float hi)
+{
+    if (idx >= RM_RTT_MAX_PARAMS) return 0;
+    return rm_rtt_register_param_f32(&link_ctx, id, name, unit,
+                                     &ro_params[idx], lo, hi) >= 0;
+}
+
 #if ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL
 #include "gimbal_yaw_double.h"
 #include "shoot_fric_trigger.h"
@@ -107,24 +117,97 @@ extern void StudioReadGimbal(rm_rtt_motor_sample_t motors[3], rm_rtt_angle_t ang
 static rm_rtt_motor_sample_t motors[6];
 static rm_rtt_angle_t angles[6];
 static rm_rtt_shooter_sample_t shooter;
+
+static void RefreshReadOnlyParams(void)
+{
+    GimbalPidSnapshot_t g;
+    StudioReadGimbalPids(&g);
+    size_t i = 0;
+    ro_params[i++] = g.small_yaw_man_ang_kp;
+    ro_params[i++] = g.small_yaw_man_ang_kd;
+    ro_params[i++] = g.small_yaw_man_vel_kp;
+    ro_params[i++] = g.small_yaw_man_vel_ki;
+    ro_params[i++] = g.pitch_mit_kp;
+    ro_params[i++] = g.pitch_mit_kd;
+    ro_params[i++] = g.pitch_grav_cos;
+    ro_params[i++] = g.pitch_grav_sin;
+    ro_params[i++] = g.big_yaw_ang_kp;
+    ro_params[i++] = g.big_yaw_vel_kd;
+    ro_params[i++] = g.big_yaw_vel_kp;
+    ro_params[i++] = g.big_yaw_vel_ki;
+    ro_params[i++] = g.big_yaw_vel_ff;
+#if (SHOOT_TYPE == SHOOT_FRIC_TRIGGER)
+    const Shoot_s *s = ShootGetState();
+    ro_params[i++] = s ? s->fric_pid[0].Kp : 0.0f;
+    ro_params[i++] = s ? s->fric_pid[0].Ki : 0.0f;
+    ro_params[i++] = s ? s->trigger_speed_pid.Kp : 0.0f;
+    ro_params[i++] = s ? s->trigger_speed_pid.Ki : 0.0f;
+#else
+    ro_params[i++] = 0.0f;
+    ro_params[i++] = 0.0f;
+    ro_params[i++] = 0.0f;
+    ro_params[i++] = 0.0f;
+#endif
+#if PC_LINK_ENABLE
+    ro_params[i++] = g.small_yaw_wld_ang_kp;
+    ro_params[i++] = g.small_yaw_wld_vel_kp;
+    ro_params[i++] = g.small_yaw_wld_vel_ki;
+    ro_params[i++] = g.small_yaw_wld_j;
+    ro_params[i++] = g.pitch_wld_ang_kp;
+    ro_params[i++] = g.pitch_wld_j;
+#endif
+}
+
 static int RegisterBoard(void)
 {
     link_ctx.angles = angles;
-    return rm_rtt_set_vehicle(&link_ctx, "Sentry Gimbal") &&
-        rm_rtt_set_board_role(&link_ctx, RM_RTT_BOARD_GIMBAL) &&
+    if (!rm_rtt_set_vehicle(&link_ctx, "Sentry Gimbal") ||
+        !rm_rtt_set_board_role(&link_ctx, RM_RTT_BOARD_GIMBAL) ||
         rm_rtt_register_motor(&link_ctx, "SmallYaw", "Gimbal", RM_RTT_GM6020,
-                              DOUBLE_YAW_SMALL_ID, &motors[0]) >= 0 &&
+                              DOUBLE_YAW_SMALL_ID, &motors[0]) < 0 ||
         rm_rtt_register_motor(&link_ctx, "BigYaw", "Gimbal", RM_RTT_DM4310,
-                              BIG_YAW_ID, &motors[1]) >= 0 &&
+                              BIG_YAW_ID, &motors[1]) < 0 ||
         rm_rtt_register_motor(&link_ctx, "Pitch", "Gimbal", RM_RTT_CUSTOM,
-                              GIMBAL_DIRECT_PITCH_ID, &motors[2]) >= 0 &&
+                              GIMBAL_DIRECT_PITCH_ID, &motors[2]) < 0 ||
         rm_rtt_register_motor(&link_ctx, "FricRight", "Shooter", RM_RTT_M3508,
-                              FRIC_MOTOR_R_ID, &motors[3]) >= 0 &&
+                              FRIC_MOTOR_R_ID, &motors[3]) < 0 ||
         rm_rtt_register_motor(&link_ctx, "FricLeft", "Shooter", RM_RTT_M3508,
-                              FRIC_MOTOR_L_ID, &motors[4]) >= 0 &&
+                              FRIC_MOTOR_L_ID, &motors[4]) < 0 ||
         rm_rtt_register_motor(&link_ctx, "Trigger", "Shooter", RM_RTT_M2006,
-                              TRIGGER_MOTOR_ID, &motors[5]) >= 0 &&
-        rm_rtt_register_shooter(&link_ctx, &shooter) >= 0;
+                              TRIGGER_MOTOR_ID, &motors[5]) < 0 ||
+        rm_rtt_register_shooter(&link_ctx, &shooter) < 0)
+        return 0;
+
+    RefreshReadOnlyParams();
+    size_t i = 0;
+    if (!RegisterRoParam(1,  "SmallYaw.Man.AngKp", "1/s",          i++, 0.0f, 120.0f) ||
+        !RegisterRoParam(2,  "SmallYaw.Man.AngKd", "s",            i++, 0.0f, 20.0f) ||
+        !RegisterRoParam(3,  "SmallYaw.Man.VelKp", "cmd/(rad/s)",  i++, 0.0f, 10000.0f) ||
+        !RegisterRoParam(4,  "SmallYaw.Man.VelKi", "cmd/rad",      i++, 0.0f, 50.0f) ||
+        !RegisterRoParam(5,  "Pitch.MIT.Kp",       "N*m/rad",      i++, 0.0f, 500.0f) ||
+        !RegisterRoParam(6,  "Pitch.MIT.Kd",       "N*m*s/rad",    i++, 0.0f, 5.0f) ||
+        !RegisterRoParam(7,  "Pitch.Grav.Cos",     "N*m",          i++, 0.0f, 3.0f) ||
+        !RegisterRoParam(8,  "Pitch.Grav.Sin",     "N*m",          i++, -2.0f, 2.0f) ||
+        !RegisterRoParam(9,  "BigYaw.AngKp",       "1/s",          i++, 0.0f, 20.0f) ||
+        !RegisterRoParam(10, "BigYaw.Vel.Kd",      "N*m*s/rad",    i++, 0.0f, 5.0f) ||
+        !RegisterRoParam(11, "BigYaw.Vel.Kp",      "N*m*s/rad",    i++, 0.0f, 5.0f) ||
+        !RegisterRoParam(12, "BigYaw.Vel.Ki",      "N*m/rad",      i++, 0.0f, 20.0f) ||
+        !RegisterRoParam(13, "BigYaw.Vel.FF",      "N*m*s/rad",    i++, 0.0f, 2.0f) ||
+        !RegisterRoParam(14, "Fric.Vel.Kp",        "cmd/(rad/s)",  i++, 0.0f, 3000.0f) ||
+        !RegisterRoParam(15, "Fric.Vel.Ki",        "cmd/rad",      i++, 0.0f, 20.0f) ||
+        !RegisterRoParam(16, "Trig.Vel.Kp",        "cmd/(rad/s)",  i++, 0.0f, 2000.0f) ||
+        !RegisterRoParam(17, "Trig.Vel.Ki",        "cmd/rad",      i++, 0.0f, 20.0f))
+        return 0;
+#if PC_LINK_ENABLE
+    if (!RegisterRoParam(18, "SmallYaw.Wld.AngKp", "1/s",          i++, 0.0f, 80.0f) ||
+        !RegisterRoParam(19, "SmallYaw.Wld.VelKp", "cmd/(rad/s)",  i++, 0.0f, 12000.0f) ||
+        !RegisterRoParam(20, "SmallYaw.Wld.VelKi", "cmd/rad",      i++, 0.0f, 2000.0f) ||
+        !RegisterRoParam(21, "SmallYaw.Wld.J",     "cmd/(rad/s2)", i++, 0.0f, 1000.0f) ||
+        !RegisterRoParam(22, "Pitch.Wld.AngKp",    "1/s",          i++, 0.0f, 60.0f) ||
+        !RegisterRoParam(23, "Pitch.Wld.J",        "N*m/(rad/s2)", i++, 0.0f, 0.2f))
+        return 0;
+#endif
+    return 1;
 }
 
 static void FillShootMotor(rm_rtt_motor_sample_t *dst, const Motor_s *src, float cur_cmd)
@@ -176,9 +259,32 @@ static void ReadBoard(void)
 #include "referee.h"
 #include "SupCap.h"
 extern Chassis_s chassis;
+extern PID_t chassis_pid;
 static rm_rtt_referee_sample_t referee;
 static rm_rtt_supcap_sample_t supcap;
 static rm_rtt_motor_sample_t motors[4];
+
+static void RefreshReadOnlyParams(void)
+{
+    size_t i = 0;
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    for (unsigned w = 0; w < 4; ++w) {
+        ro_params[i++] = chassis_pid.wheel_velocity[w].Kp;
+        ro_params[i++] = chassis_pid.wheel_velocity[w].Ki;
+        ro_params[i++] = chassis_pid.wheel_velocity[w].Kd;
+    }
+    ro_params[i++] = chassis_pid.body_velocity[0].Kp;
+    ro_params[i++] = chassis_pid.body_velocity[0].Ki;
+    ro_params[i++] = chassis_pid.body_velocity[1].Kp;
+    ro_params[i++] = chassis_pid.body_velocity[1].Ki;
+    ro_params[i++] = chassis_pid.yaw_rate.Kp;
+    ro_params[i++] = chassis_pid.yaw_rate.Ki;
+    ro_params[i++] = chassis_pid.yaw_rate.Kd;
+    ro_params[i++] = chassis_pid.heading.Kp;
+    __set_PRIMASK(mask);
+}
+
 static int RegisterBoard(void)
 {
     static const char *const names[] = {"FL", "FR", "RR", "RL"};
@@ -189,8 +295,34 @@ static int RegisterBoard(void)
         if (rm_rtt_register_motor(&link_ctx, names[i], "Chassis", RM_RTT_M3508,
                                   ids[i], &motors[i]) < 0) return 0;
     }
-    return rm_rtt_register_referee(&link_ctx, &referee) >= 0 &&
-        rm_rtt_register_supcap(&link_ctx, &supcap) >= 0;
+    if (rm_rtt_register_referee(&link_ctx, &referee) < 0 ||
+        rm_rtt_register_supcap(&link_ctx, &supcap) < 0)
+        return 0;
+
+    RefreshReadOnlyParams();
+    size_t i = 0;
+    if (!RegisterRoParam(1,  "Wheel.FL.Kp", "cmd/(rad/s)", i++, 0.0f, 1000.0f) ||
+        !RegisterRoParam(2,  "Wheel.FL.Ki", "cmd/rad",     i++, 0.0f, 200.0f) ||
+        !RegisterRoParam(3,  "Wheel.FL.Kd", "cmd*s2/rad",  i++, 0.0f, 10.0f) ||
+        !RegisterRoParam(4,  "Wheel.FR.Kp", "cmd/(rad/s)", i++, 0.0f, 1000.0f) ||
+        !RegisterRoParam(5,  "Wheel.FR.Ki", "cmd/rad",     i++, 0.0f, 200.0f) ||
+        !RegisterRoParam(6,  "Wheel.FR.Kd", "cmd*s2/rad",  i++, 0.0f, 10.0f) ||
+        !RegisterRoParam(7,  "Wheel.RR.Kp", "cmd/(rad/s)", i++, 0.0f, 1000.0f) ||
+        !RegisterRoParam(8,  "Wheel.RR.Ki", "cmd/rad",     i++, 0.0f, 200.0f) ||
+        !RegisterRoParam(9,  "Wheel.RR.Kd", "cmd*s2/rad",  i++, 0.0f, 10.0f) ||
+        !RegisterRoParam(10, "Wheel.RL.Kp", "cmd/(rad/s)", i++, 0.0f, 1000.0f) ||
+        !RegisterRoParam(11, "Wheel.RL.Ki", "cmd/rad",     i++, 0.0f, 200.0f) ||
+        !RegisterRoParam(12, "Wheel.RL.Kd", "cmd*s2/rad",  i++, 0.0f, 10.0f) ||
+        !RegisterRoParam(13, "BodyVx.Kp",   "1",           i++, 0.0f, 5.0f) ||
+        !RegisterRoParam(14, "BodyVx.Ki",   "1/s",         i++, 0.0f, 5.0f) ||
+        !RegisterRoParam(15, "BodyVy.Kp",   "1",           i++, 0.0f, 5.0f) ||
+        !RegisterRoParam(16, "BodyVy.Ki",   "1/s",         i++, 0.0f, 5.0f) ||
+        !RegisterRoParam(17, "YawRate.Kp",  "1",           i++, 0.0f, 5.0f) ||
+        !RegisterRoParam(18, "YawRate.Ki",  "1/s",         i++, 0.0f, 5.0f) ||
+        !RegisterRoParam(19, "YawRate.Kd",  "s",           i++, 0.0f, 1.0f) ||
+        !RegisterRoParam(20, "Heading.Kp",  "1/s",         i++, 0.0f, 15.0f))
+        return 0;
+    return 1;
 }
 
 static void ReadBoard(void)
@@ -239,6 +371,7 @@ static void StudioTask(void *argument)
     uint32_t previous = 0;
     for (;;) {
         const uint32_t now = HAL_GetTick();
+        RefreshReadOnlyParams();
         rm_rtt_poll(&link_ctx, now);
         FlushLogs();
         if (link_ctx.announced &&

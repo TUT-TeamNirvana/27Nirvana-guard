@@ -78,7 +78,7 @@ void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
 
     if (o->tracking) {
         /* 仅外推最近 30ms（覆盖正常 64~100Hz 帧间隔与 1 帧抖动），避免上位机偶发卡顿时外推甩飞。 */
-        const float t = clamp(age * 0.001f, 0.0f, 0.030f);
+        float t = clamp(age * 0.001f, 0.0f, 0.030f);
         const float rate =
             clamp(in->rate, -c->world_rate_max, c->world_rate_max);
         const float accel =
@@ -87,6 +87,11 @@ void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
         if (fabsf(in->rate - rate) > 1e-5f || fabsf(in->accel - accel) > 1e-5f ||
             fabsf(in->angle - angle) > 1e-5f)
             o->limited = true;
+        /* 减速段（rate 与 accel 反号）外推至速度归零即止，避免 15~30 ms 帧龄外推倒车踢出拐角尖峰。 */
+        if (rate * accel < 0.0f) {
+            const float t_stop = -rate / accel;
+            if (t > t_stop) t = t_stop;
+        }
         /* 日志见视觉 pitch=-945 mrad（远超硬限）→ 必须先夹角再外推。 */
         o->angle_reference =
             clamp(angle + rate * t + 0.5f * accel * t * t,
@@ -143,19 +148,9 @@ void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
     }
 
     o->imu_error = o->angle_reference - in->imu_pitch;
-    /* 死区只用于松杆/准静止 hold，避免 AIM 小误差被吃掉（日志 err~9~15 却 rcmd≈0）。 */
-    float err_cmd = o->imu_error;
-    const bool quiet = fabsf(o->rate_reference) < 0.05f &&
-                       fabsf(o->accel_reference) < 0.5f;
-    if (quiet) {
-        if (fabsf(err_cmd) <= WORLD_PITCH_ERROR_DEADBAND_RAD)
-            err_cmd = 0.0f;
-        else
-            err_cmd -= (err_cmd > 0.0f ? WORLD_PITCH_ERROR_DEADBAND_RAD
-                                       : -WORLD_PITCH_ERROR_DEADBAND_RAD);
-    }
+    /* 无死区纯比例 + 速度前馈；稳态重力残差由标定后的重力前馈直接抵消，不引入积分相位滞后。 */
     const float requested =
-        o->rate_reference + c->angle_kp * err_cmd;
+        o->rate_reference + c->angle_kp * o->imu_error;
     float target = clamp(requested, -c->world_rate_max, c->world_rate_max);
     if (fabsf(target - requested) > 1e-5f) o->limited = true;
 

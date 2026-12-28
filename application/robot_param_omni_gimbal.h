@@ -336,14 +336,14 @@
 //yaw pid parameters ---------------------
 #define DOUBLE_YAW_REFERENCE_SLEW 9.1f// 角度环 slew 系数
 #define DOUBLE_YAW_SPEED_MAX 7.8f// 速度环输出上限(最大角速度)
-#define DOUBLE_YAW_ANGLE_KP 50.0f// 角度环 Kp
+#define DOUBLE_YAW_ANGLE_KP 32.0f// 角度环 Kp
 #define DOUBLE_YAW_ANGLE_KI 0.0f// 角度环 Ki
-#define DOUBLE_YAW_ANGLE_KD 1.0f// 角度环 Kd（由 10ms 的 5.0 按 2ms 周期等比折算）
+#define DOUBLE_YAW_ANGLE_KD 0.6f// 角度环 Kd（由 10ms 的 5.0 按 2ms 周期等比折算）
 #define DOUBLE_YAW_ANGLE_IOUT_MAX 0.55f// 角度环积分限幅
 #if DOUBLE_YAW_SMALL_USE_CURRENT_MODE
 /* 电流模式满量程 16384 (±3 A)，且电调内部 FOC 电流环无反电动势阻尼，增益按原电压模式约 0.5x 保守起调。 */
-#define DOUBLE_YAW_SPEED_KP 1800.0f// 速度环 Kp（电流模式）
-#define DOUBLE_YAW_SPEED_KI 0.35f// 速度环 Ki（电流模式，2ms 周期）
+#define DOUBLE_YAW_SPEED_KP 3200.0f// 速度环 Kp（电流模式）
+#define DOUBLE_YAW_SPEED_KI 0.50f// 速度环 Ki（电流模式，2ms 周期）
 #define DOUBLE_YAW_SPEED_KD 0.0f// 速度环 Kd
 #define DOUBLE_YAW_VOLTAGE_MAX 15000.0f// 电流指令限幅（<= 16384）
 //回零标定（电流模式）
@@ -382,18 +382,26 @@
 #define DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN (-1.0f)
 /* 视觉 MPC 层级前馈（世界系 AIM mode 1/2；单位 rad / rad/s / rad/s²）：
  *   yaw/pitch kv 分开：缩放 yaw_vel / pitch_vel（建议各自 ≤1）
- *   yaw ka → WorldYaw.j_yaw（GM6020 电压单位/(rad/s^2)，非 CAD kg·m²）
- *            inertia_ff = ka*yaw_acc + ka*d(ω_tgt)/dt，|iff|≤1500
+ *   yaw ka → WorldYaw.j_yaw（GM6020 对应模式指令单位/(rad/s^2)，非 CAD kg·m²）
+ *            inertia_ff = ka*accel_reference，|iff|≤1500
  *   pitch ka → WorldPitch.j_pitch（N·m/(rad/s^2)=等效 J；CAD≈0.022）
  *              torque_ff = ka*pitch_acc（IMU 系）；Lingzu *IMU_TO_JOINT→关节系
  *              |tff|≤1.5 N·m；限位出界方向清零 vel/acc FF
  * 符号：yaw 左+；pitch 下+上-；pitch 角/速/加同号映射，禁止只反位置环。
  * 咔哒/冲击：ka/kv 全 0 作基线；无咔哒再开小 kv，最后才开 ka。
- * 2026-12-01：对比跟随，前馈暂回 0。 */
+ */
+/* 与 rk3588_sentry.yaml 一致，仅限视觉短时指令。小 Yaw 内环保留纠偏余量。 */
+#define DOUBLE_YAW_VISION_YAW_ACC_MAX (42.0f)
+#define DOUBLE_YAW_VISION_PITCH_ACC_MAX (40.0f)
 #define DOUBLE_YAW_VISION_YAW_VEL_FF_KV (1.0f)
 #define DOUBLE_YAW_VISION_PITCH_VEL_FF_KV (1.0f)
+#if DOUBLE_YAW_SMALL_USE_CURRENT_MODE
+/* 电流模式台架候选：10 rad/s² 起达到惯性前馈限幅 1500。 */
+#define DOUBLE_YAW_VISION_YAW_ACC_FF_KA (150.0f)
+#else
 #define DOUBLE_YAW_VISION_YAW_ACC_FF_KA (5.0f)
-#define DOUBLE_YAW_VISION_PITCH_ACC_FF_KA (0.022f)
+#endif
+#define DOUBLE_YAW_VISION_PITCH_ACC_FF_KA (0.0f)
 #define DOUBLE_YAW_GYRO_VARIANCE 0.00001f
 #define DOUBLE_YAW_BIAS_VARIANCE 0.000001f
 #define DOUBLE_YAW_ENCODER_VARIANCE 0.000004f
@@ -412,16 +420,16 @@
 /* MIT 内环：IMU 模式 next≈当前角，主要靠 kd 跟 rate_cmd。
  * 2026-12-01：vision mode=0 时 hold 微抖 → 略增 kd 抑噪声放大。 */
 #define GIMBAL_PITCH_MOTION_KP (80.0f)
-#define GIMBAL_PITCH_MOTION_KD (6.5f)
+#define GIMBAL_PITCH_MOTION_KD (5.0f)
 /* 常值偏置（重力模型之外）；有公式补偿时一般为 0。 */
 #define GIMBAL_PITCH_MOTION_TORQUE_FF (0.0f)
-/* CAD 重力补偿（转轴 = 输出坐标系 X，g = −Z）：
- * m=1.467 kg，质心 (25.668, -52.075, 10.923) mm。
- * θ 绕 X：cy'=cy cosθ − cz sinθ → τx = −mg·cy' = COS·cosθ + SIN·sinθ
- * COS = −mg·cy = 0.749 N·m，SIN = mg·cz = 0.157 N·m（水平 θ=0 约 0.75 N·m）。
- * 下发前再乘 motor.direction。 */
-#define GIMBAL_PITCH_GRAVITY_SCALE (0.0f)
-#define GIMBAL_PITCH_GRAVITY_COS_NM (0.749f)
+/* Pitch 关节抬头为正，水平时质心在前方，需向上托。按 SW +Z 向上，
+ * m=1.467 kg，前向偏心 52.075 mm，上向偏心 10.923 mm。
+ * 机械 FLU 的 ZYX 欧拉角 p 低头为正，r 为横滚。
+ * 抬头补偿 = mg·(前向偏心·cos(p)cos(r) + 上向偏心·sin(p))。
+ * 到电机轴的方向变换只在 CAN 发送前做一次。 */
+#define GIMBAL_PITCH_GRAVITY_SCALE (1.0f)
+#define GIMBAL_PITCH_GRAVITY_COS_NM (0.300f)
 #define GIMBAL_PITCH_GRAVITY_SIN_NM (0.157f)
 
 /*-------------------- Shoot --------------------*/

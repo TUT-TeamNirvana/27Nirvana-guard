@@ -53,6 +53,35 @@
                 "CMAKE_BUILD_TYPE": "Release",
                 "ROBOT_BOARD_ROLE": "GIMBAL"
             }
+        },
+        {
+            "name": "Gimbal-Tuning-SmallYaw",
+            "displayName": "Gimbal SmallYaw 1kHz SIL Tuning (Standalone)",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "ROBOT_BOARD_ROLE": "GIMBAL",
+                "PC_LINK_ENABLE": "0"
+            }
+        },
+        {
+            "name": "Gimbal-Tuning-Online",
+            "displayName": "Gimbal Online RAM PID Tuning (Standalone)",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "ROBOT_BOARD_ROLE": "GIMBAL",
+                "PC_LINK_ENABLE": "1"
+            }
+        },
+        {
+            "name": "Chassis-Tuning-Online",
+            "displayName": "Chassis Online RAM PID Tuning (Standalone)",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "ROBOT_BOARD_ROLE": "CHASSIS"
+            }
         }
     ],
     "buildPresets": [
@@ -75,6 +104,21 @@
         {
             "name": "Gimbal-Release",
             "configurePreset": "Gimbal-Release"
+        },
+        {
+            "name": "Gimbal-Tuning-SmallYaw",
+            "configurePreset": "Gimbal-Tuning-SmallYaw",
+            "targets": ["StandardRobotpp_tuning_small_yaw"]
+        },
+        {
+            "name": "Gimbal-Tuning-Online",
+            "configurePreset": "Gimbal-Tuning-Online",
+            "targets": ["StandardRobotpp_tuning_online"]
+        },
+        {
+            "name": "Chassis-Tuning-Online",
+            "configurePreset": "Chassis-Tuning-Online",
+            "targets": ["StandardRobotpp_tuning_online"]
         }
     ]
 }

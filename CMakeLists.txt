@@ -90,9 +90,16 @@ include_directories(Middlewares/Third_Party/SEGGER/RTT)
 set(RTT_SDK "${CMAKE_CURRENT_SOURCE_DIR}/tools/rm-wireless-rtt-studio/mcu_sdk")
 include_directories("${RTT_SDK}/include")
 add_compile_definitions(RM_RTT_USE_SEGGER)
+option(GIMBAL_ID_RTT "Temporary upper-board axis identification on RTT 2" OFF)
+if(GIMBAL_ID_RTT)
+    if(NOT ROBOT_BOARD_ROLE_VALUE STREQUAL "1" OR NOT PC_LINK_ENABLE)
+        message(FATAL_ERROR "GIMBAL_ID_RTT requires ROBOT_BOARD_ROLE=GIMBAL and PC_LINK_ENABLE=1")
+    endif()
+    add_compile_definitions(GIMBAL_ID_RTT=1)
+endif()
 include_directories(Middlewares/Third_Party/SEGGER/Config)
 
-add_executable(StandardRobotpp_master
+set(ROBOT_COMMON_SOURCES
         application/assist/data_exchange.c
         application/assist/data_exchange.h
         application/assist/detect_task.c
@@ -122,7 +129,6 @@ add_executable(StandardRobotpp_master
         # application/chassis/chassis_mecanum.h
         application/chassis/chassis_omni.c
         application/chassis/chassis_omni.h
-        application/communication/studio_rtt.c
         ${RTT_SDK}/src/core/rm_rtt_core.c
         ${RTT_SDK}/src/core/rm_rtt_frame.c
         ${RTT_SDK}/src/io/rm_rtt_bootbuf.c
@@ -156,8 +162,6 @@ add_executable(StandardRobotpp_master
         application/gimbal/gimbal.c
         application/gimbal/gimbal_task.c
         application/gimbal/gimbal_task.h
-        application/gimbal/double_yaw_control.c
-        application/gimbal/double_yaw_control.h
         application/gimbal/world_yaw.c
         application/gimbal/world_yaw.h
         application/gimbal/world_pitch.c
@@ -571,6 +575,13 @@ foreach(lib_name ${ARMCC_PREBUILT_LIBS})
     list(APPEND ARMCC_LIBS_FOR_GCC ${lib_dst})
 endforeach()
 add_custom_target(armcc_libs_for_gcc DEPENDS ${ARMCC_LIBS_FOR_GCC})
+# 比赛主干固件：严格只读 RTT 监控与只读 PID 快照（不含任何写参/扫频/整定代码）。
+add_executable(StandardRobotpp_master
+        ${ROBOT_COMMON_SOURCES}
+        application/gimbal/double_yaw_control.c
+        application/gimbal/double_yaw_control.h
+        application/communication/studio_rtt.c
+)
 add_dependencies(StandardRobotpp_master armcc_libs_for_gcc)
 
 target_link_libraries(StandardRobotpp_master ${ARMCC_LIBS_FOR_GCC} m)
@@ -583,6 +594,59 @@ add_custom_command(TARGET StandardRobotpp_master POST_BUILD
                 $<TARGET_FILE_DIR:StandardRobotpp_master>/StandardRobotpp_master.hex
         COMMENT "Generate BIN and HEX firmware for ${ROBOT_BOARD_ROLE_UPPER}"
         VERBATIM)
+
+# 独立参数整定目标（与比赛主干彻底隔离，EXCLUDE_FROM_ALL，不随默认构建编译）：
+#   1) StandardRobotpp_tuning_online    — 上/下板现有控制环 RAM 在线 PID 整定（无扫频轴）
+#   2) StandardRobotpp_tuning_small_yaw — 上板小 Yaw 1 kHz 无线扫频 + SIL 一键自动整定
+set(RTT_TUNING_SDK "${CMAKE_CURRENT_SOURCE_DIR}/tools/rm-wireless-rtt-studio/tuning/mcu_sdk")
+set(RTT_SIL_CORE "${CMAKE_CURRENT_SOURCE_DIR}/tools/rm-wireless-rtt-studio/submodules/rm-gimbal-sil/firmware_core")
+
+add_executable(StandardRobotpp_tuning_online EXCLUDE_FROM_ALL
+        ${ROBOT_COMMON_SOURCES}
+        application/gimbal/double_yaw_control.c
+        application/gimbal/double_yaw_control.h
+        application/communication/tuning_online_rtt.c
+        ${RTT_TUNING_SDK}/rm_tuning.c
+)
+target_include_directories(StandardRobotpp_tuning_online PRIVATE "${RTT_TUNING_SDK}" "${RTT_SDK}/src/core")
+target_compile_definitions(StandardRobotpp_tuning_online PRIVATE RM_RTT_TUNING_ONLINE=1)
+add_dependencies(StandardRobotpp_tuning_online armcc_libs_for_gcc)
+target_link_libraries(StandardRobotpp_tuning_online ${ARMCC_LIBS_FOR_GCC} m)
+add_custom_command(TARGET StandardRobotpp_tuning_online POST_BUILD
+        COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:StandardRobotpp_tuning_online>
+                $<TARGET_FILE_DIR:StandardRobotpp_tuning_online>/StandardRobotpp_tuning_online.bin
+        COMMAND ${CMAKE_OBJCOPY} -O ihex $<TARGET_FILE:StandardRobotpp_tuning_online>
+                $<TARGET_FILE_DIR:StandardRobotpp_tuning_online>/StandardRobotpp_tuning_online.hex
+        COMMENT "Generate BIN and HEX firmware for StandardRobotpp_tuning_online (${ROBOT_BOARD_ROLE_UPPER})"
+        VERBATIM)
+
+if(ROBOT_BOARD_ROLE_VALUE STREQUAL "1")
+    add_executable(StandardRobotpp_tuning_small_yaw EXCLUDE_FROM_ALL
+            ${ROBOT_COMMON_SOURCES}
+            application/communication/tuning_small_yaw.c
+            ${RTT_TUNING_SDK}/rm_tuning.c
+            ${RTT_SIL_CORE}/src/gimbal_ctrl.c
+            ${RTT_SIL_CORE}/src/td_filter.c
+    )
+    target_include_directories(StandardRobotpp_tuning_small_yaw PRIVATE
+            "${RTT_TUNING_SDK}"
+            "${RTT_SDK}/src/core"
+            "${RTT_SIL_CORE}/include"
+    )
+    target_compile_definitions(StandardRobotpp_tuning_small_yaw PRIVATE
+            RM_RTT_TUNING_SMALL_YAW=1
+            GIMBAL_CONTROL_TIME=1
+    )
+    add_dependencies(StandardRobotpp_tuning_small_yaw armcc_libs_for_gcc)
+    target_link_libraries(StandardRobotpp_tuning_small_yaw ${ARMCC_LIBS_FOR_GCC} m)
+    add_custom_command(TARGET StandardRobotpp_tuning_small_yaw POST_BUILD
+            COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:StandardRobotpp_tuning_small_yaw>
+                    $<TARGET_FILE_DIR:StandardRobotpp_tuning_small_yaw>/StandardRobotpp_tuning_small_yaw.bin
+            COMMAND ${CMAKE_OBJCOPY} -O ihex $<TARGET_FILE:StandardRobotpp_tuning_small_yaw>
+                    $<TARGET_FILE_DIR:StandardRobotpp_tuning_small_yaw>/StandardRobotpp_tuning_small_yaw.hex
+            COMMENT "Generate BIN and HEX firmware for StandardRobotpp_tuning_small_yaw (GIMBAL)"
+            VERBATIM)
+endif()
 
 # OpenOCD download targets. The actual adapter/target selection remains in the
 # corresponding .cfg file.

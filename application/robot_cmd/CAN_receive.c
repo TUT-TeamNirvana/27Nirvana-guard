@@ -46,11 +46,15 @@
 // 接收数据
 static DjiMotorMeasure_t CAN1_DJI_MEASURE[11];
 static DjiMotorMeasure_t CAN2_DJI_MEASURE[11];
+static bool CAN1_DJI_SEEN[11];
+static bool CAN2_DJI_SEEN[11];
 
 /* CyberGear and Lingzu/RobStride use the same type-2 extended-frame layout.
  * Keep one cache per node and decode with the selected motor's ranges. */
 static CybergearMeasure_s CAN1_CYBERGEAR_MEASURE[LINGZU_NUM + 1U];
 static CybergearMeasure_s CAN2_CYBERGEAR_MEASURE[LINGZU_NUM + 1U];
+static bool CAN1_CYBERGEAR_SEEN[LINGZU_NUM + 1U];
+static bool CAN2_CYBERGEAR_SEEN[LINGZU_NUM + 1U];
 
 volatile uint32_t LingzuExtRxTotal;
 volatile uint32_t LingzuExtRxType2;
@@ -59,9 +63,13 @@ volatile uint32_t LingzuLastExtId;
 
 static DmMeasure_s CAN1_DM_MEASURE[DM_NUM];
 static DmMeasure_s CAN2_DM_MEASURE[DM_NUM];
+static bool CAN1_DM_SEEN[DM_NUM];
+static bool CAN2_DM_SEEN[DM_NUM];
 
 static LkMeasure_s CAN1_LK_MEASURE[LK_NUM];
 static LkMeasure_s CAN2_LK_MEASURE[LK_NUM];
+static bool CAN1_LK_SEEN[LK_NUM];
+static bool CAN2_LK_SEEN[LK_NUM];
 
 static SupCapMeasure_s SUP_CAP_MEASURE;
 
@@ -77,15 +85,69 @@ static volatile uint32_t last_rc_time, last_gimbal_time;
 static volatile bool board_seen, rc_seen, gimbal_seen, last_rc_offline = true;  // 上次接收时间
 
 static bool ReadExtMotorMeasure(
-    uint8_t can, uint8_t id, CybergearMeasure_s *snapshot)
+    uint8_t can, uint8_t id, CybergearMeasure_s *snapshot, bool *seen)
 {
     if (snapshot == NULL || id == 0U || id > LINGZU_NUM ||
         (can != 1U && can != 2U)) return false;
     const CybergearMeasure_s *source = can == 1U ?
         &CAN1_CYBERGEAR_MEASURE[id] : &CAN2_CYBERGEAR_MEASURE[id];
+    const bool *source_seen = can == 1U ?
+        &CAN1_CYBERGEAR_SEEN[id] : &CAN2_CYBERGEAR_SEEN[id];
     const uint32_t mask = __get_PRIMASK();
     __disable_irq();
     memcpy(snapshot, source, sizeof(*snapshot));
+    if (seen != NULL) *seen = *source_seen;
+    __set_PRIMASK(mask);
+    return true;
+}
+
+static bool ReadDjiMotorMeasure(
+    uint8_t can, uint8_t idx, DjiMotorMeasure_t *snapshot, bool *seen)
+{
+    if (snapshot == NULL || seen == NULL || idx >= 11U ||
+        (can != 1U && can != 2U)) return false;
+    const DjiMotorMeasure_t *source = can == 1U ?
+        &CAN1_DJI_MEASURE[idx] : &CAN2_DJI_MEASURE[idx];
+    const bool *source_seen = can == 1U ?
+        &CAN1_DJI_SEEN[idx] : &CAN2_DJI_SEEN[idx];
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(snapshot, source, sizeof(*snapshot));
+    *seen = *source_seen;
+    __set_PRIMASK(mask);
+    return true;
+}
+
+static bool ReadDmMotorMeasure(
+    uint8_t can, uint8_t idx, DmMeasure_s *snapshot, bool *seen)
+{
+    if (snapshot == NULL || seen == NULL || idx >= DM_NUM ||
+        (can != 1U && can != 2U)) return false;
+    const DmMeasure_s *source = can == 1U ?
+        &CAN1_DM_MEASURE[idx] : &CAN2_DM_MEASURE[idx];
+    const bool *source_seen = can == 1U ?
+        &CAN1_DM_SEEN[idx] : &CAN2_DM_SEEN[idx];
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(snapshot, source, sizeof(*snapshot));
+    *seen = *source_seen;
+    __set_PRIMASK(mask);
+    return true;
+}
+
+static bool ReadLkMotorMeasure(
+    uint8_t can, uint8_t idx, LkMeasure_s *snapshot, bool *seen)
+{
+    if (snapshot == NULL || seen == NULL || idx >= LK_NUM ||
+        (can != 1U && can != 2U)) return false;
+    const LkMeasure_s *source = can == 1U ?
+        &CAN1_LK_MEASURE[idx] : &CAN2_LK_MEASURE[idx];
+    const bool *source_seen = can == 1U ?
+        &CAN1_LK_SEEN[idx] : &CAN2_LK_SEEN[idx];
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(snapshot, source, sizeof(*snapshot));
+    *seen = *source_seen;
     __set_PRIMASK(mask);
     return true;
 }
@@ -204,6 +266,8 @@ static void DecodeStdIdData(hcan_t * CAN, CAN_RxHeaderTypeDef * rx_header, uint8
             ? &CAN1_DM_MEASURE[GIMBAL_DIRECT_YAW_ID - 1U]
             : &CAN2_DM_MEASURE[GIMBAL_DIRECT_YAW_ID - 1U];
         DmFdbData(measure, rx_data);
+        if (GIMBAL_DIRECT_YAW_CAN == 1U) CAN1_DM_SEEN[GIMBAL_DIRECT_YAW_ID - 1U] = true;
+        else CAN2_DM_SEEN[GIMBAL_DIRECT_YAW_ID - 1U] = true;
         return;
     }
 #endif
@@ -221,6 +285,8 @@ static void DecodeStdIdData(hcan_t * CAN, CAN_RxHeaderTypeDef * rx_header, uint8
             ? &CAN1_DM_MEASURE[BIG_YAW_ID - 1U]
             : &CAN2_DM_MEASURE[BIG_YAW_ID - 1U];
         DmFdbData(measure, rx_data);
+        if (BIG_YAW_CAN == 1U) CAN1_DM_SEEN[BIG_YAW_ID - 1U] = true;
+        else CAN2_DM_SEEN[BIG_YAW_ID - 1U] = true;
         return;
     }
 #endif
@@ -241,6 +307,8 @@ static void DecodeStdIdData(hcan_t * CAN, CAN_RxHeaderTypeDef * rx_header, uint8
             ? &CAN1_DM_MEASURE[MOTOR_TEST_DM_ID - 1U]
             : &CAN2_DM_MEASURE[MOTOR_TEST_DM_ID - 1U];
         DmFdbData(measure, rx_data);
+        if (MOTOR_TEST_DM_CAN == 1U) CAN1_DM_SEEN[MOTOR_TEST_DM_ID - 1U] = true;
+        else CAN2_DM_SEEN[MOTOR_TEST_DM_ID - 1U] = true;
         return;
     }
 #endif
@@ -257,14 +325,16 @@ static void DecodeStdIdData(hcan_t * CAN, CAN_RxHeaderTypeDef * rx_header, uint8
         case DJI_M9_ID:
         case DJI_M10_ID:
         case DJI_M11_ID: {  // 以上ID为DJI电机标识符
-            static uint8_t i = 0;
-            i = rx_header->StdId - DJI_M1_ID;
+            const uint8_t i = (uint8_t)(rx_header->StdId - DJI_M1_ID);
+            if ((uint16_t)(((uint16_t)rx_data[0] << 8) | rx_data[1]) > 8191U) return;
             if (CAN == &hcan1)  // 接收到的数据是通过 CAN1 接收的
             {
                 DjiFdbData(&CAN1_DJI_MEASURE[i], rx_data);
+                CAN1_DJI_SEEN[i] = true;
             } else if (CAN == &hcan2)  // 接收到的数据是通过 CAN2 接收的
             {
                 DjiFdbData(&CAN2_DJI_MEASURE[i], rx_data);
+                CAN2_DJI_SEEN[i] = true;
             }
             return;
         }
@@ -274,14 +344,15 @@ static void DecodeStdIdData(hcan_t * CAN, CAN_RxHeaderTypeDef * rx_header, uint8
         case DM_M4_ID:
         case DM_M5_ID:
         case DM_M6_ID: {  // 以上ID为DM电机标识符
-            static uint8_t i = 0;
-            i = rx_header->StdId - DM_M1_ID;
+            const uint8_t i = (uint8_t)(rx_header->StdId - DM_M1_ID);
             if (CAN == &hcan1)  // 接收到的数据是通过 CAN1 接收的
             {
                 DmFdbData(&CAN1_DM_MEASURE[i], rx_data);
+                CAN1_DM_SEEN[i] = true;
             } else if (CAN == &hcan2)  // 接收到的数据是通过 CAN2 接收的
             {
                 DmFdbData(&CAN2_DM_MEASURE[i], rx_data);
+                CAN2_DM_SEEN[i] = true;
             }
             return;
         }
@@ -289,14 +360,15 @@ static void DecodeStdIdData(hcan_t * CAN, CAN_RxHeaderTypeDef * rx_header, uint8
         case LK_M2_ID:
         case LK_M3_ID:
         case LK_M4_ID: {  // 以上ID为LK电机标识符
-            static uint8_t i = 0;
-            i = rx_header->StdId - LK_M1_ID;
+            const uint8_t i = (uint8_t)(rx_header->StdId - LK_M1_ID);
             if (CAN == &hcan1)  // 接收到的数据是通过 CAN1 接收的
             {
                 LkFdbData(&CAN1_LK_MEASURE[i], rx_data);
+                CAN1_LK_SEEN[i] = true;
             } else if (CAN == &hcan2)  // 接收到的数据是通过 CAN2 接收的
             {
                 LkFdbData(&CAN2_LK_MEASURE[i], rx_data);
+                CAN2_LK_SEEN[i] = true;
             }
             return;
         }
@@ -420,11 +492,13 @@ static void DecodeExtIdData(hcan_t * CAN, CAN_RxHeaderTypeDef * rx_header, uint8
         memcpy(&CAN1_CYBERGEAR_MEASURE[motor_id].ext_id, &rx_header->ExtId, 4);
         memcpy(CAN1_CYBERGEAR_MEASURE[motor_id].rx_data, rx_data, 8);
         CAN1_CYBERGEAR_MEASURE[motor_id].last_fdb_time = HAL_GetTick();
+        CAN1_CYBERGEAR_SEEN[motor_id] = true;
     } else if (CAN == &hcan2)  // 接收到的数据是通过 CAN2 接收的
     {
         memcpy(&CAN2_CYBERGEAR_MEASURE[motor_id].ext_id, &rx_header->ExtId, 4);
         memcpy(CAN2_CYBERGEAR_MEASURE[motor_id].rx_data, rx_data, 8);
         CAN2_CYBERGEAR_MEASURE[motor_id].last_fdb_time = HAL_GetTick();
+        CAN2_CYBERGEAR_SEEN[motor_id] = true;
     }
 }
 
@@ -466,7 +540,7 @@ void HAL_CAN_RxFifo0MsgPendingCallback(hcan_t * hcan)
  */
 const DjiMotorMeasure_t * GetDjiMotorMeasurePoint(uint8_t can, uint8_t i)
 {
-    if (i < 12) {
+    if (i < 11) {
         if (can == 1) {
             return &CAN1_DJI_MEASURE[i];
         } else if (can == 2) {
@@ -482,7 +556,8 @@ const DjiMotorMeasure_t * GetDjiMotorMeasurePoint(uint8_t can, uint8_t i)
  * @param[in]      p_dji_motor_measure 电机反馈数据缓存区
  * @return         none
  */
-static void GetDjiFdbData(Motor_s * p_motor, const DjiMotorMeasure_t * p_dji_motor_measure)
+static void GetDjiFdbData(
+    Motor_s * p_motor, const DjiMotorMeasure_t * p_dji_motor_measure, bool seen)
 {
     p_motor->fdb.vel = p_dji_motor_measure->speed_rpm * RPM_TO_OMEGA;
     p_motor->fdb.pos = p_dji_motor_measure->ecd * 2 * M_PI / 8192 - M_PI;
@@ -491,7 +566,7 @@ static void GetDjiFdbData(Motor_s * p_motor, const DjiMotorMeasure_t * p_dji_mot
     p_motor->fdb.ecd = p_dji_motor_measure->ecd;
 
     uint32_t now = HAL_GetTick();
-    if (now - p_dji_motor_measure->last_fdb_time > MOTOR_STABLE_RUNNING_TIME) {
+    if (!seen || (uint32_t)(now - p_dji_motor_measure->last_fdb_time) > MOTOR_STABLE_RUNNING_TIME) {
         p_motor->offline = true;
     } else {
         p_motor->offline = false;
@@ -504,18 +579,20 @@ static void GetDjiFdbData(Motor_s * p_motor, const DjiMotorMeasure_t * p_dji_mot
  * @param[in]      p_cybergear_measure 电机反馈数据缓存区
  * @return         none
  */
-static void GetCybergearFdbData(Motor_s * p_motor, CybergearMeasure_s * p_cybergear_measure)
+static void GetCybergearFdbData(
+    Motor_s * p_motor, CybergearMeasure_s * p_cybergear_measure, bool seen)
 {
     CybergearRxDecode(p_motor, p_cybergear_measure->rx_data);
     uint32_t id;
     memcpy(&id, &p_cybergear_measure->ext_id, sizeof(id));
     p_motor->fdb.state = (id >> 22) & 3U;
-    p_motor->offline =
+    p_motor->offline = !seen ||
         (uint32_t)(HAL_GetTick() - p_cybergear_measure->last_fdb_time) >
         MOTOR_STABLE_RUNNING_TIME;
 }
 
-static void GetLingzuFdbData(Motor_s *motor, const CybergearMeasure_s *measure)
+static void GetLingzuFdbData(
+    Motor_s *motor, const CybergearMeasure_s *measure, bool seen)
 {
     const uint8_t *data = measure->rx_data;
     const uint16_t position = (uint16_t)((uint16_t)data[0] << 8) | data[1];
@@ -533,7 +610,7 @@ static void GetLingzuFdbData(Motor_s *motor, const CybergearMeasure_s *measure)
     motor->fdb.temp = (float)(((uint16_t)data[6] << 8) | data[7]) * 0.1f;
     memcpy(&id, &measure->ext_id, sizeof(id));
     motor->fdb.state = (uint8_t)((id >> 22) & 3U);
-    motor->offline =
+    motor->offline = !seen ||
         (uint32_t)(HAL_GetTick() - measure->last_fdb_time) >
         MOTOR_STABLE_RUNNING_TIME;
 }
@@ -543,8 +620,9 @@ CybergearModeState_e GetCybergearModeState(Motor_s * p_motor)
     if (p_motor->type != CYBERGEAR_MOTOR || p_motor->id > CYBERGEAR_NUM ||
         (p_motor->can != 1 && p_motor->can != 2)) return UNDEFINED_MODE;
     CybergearMeasure_s measure;
+    bool seen = false;
     uint32_t id;
-    if (!ReadExtMotorMeasure(p_motor->can, p_motor->id, &measure))
+    if (!ReadExtMotorMeasure(p_motor->can, p_motor->id, &measure, &seen) || !seen)
         return UNDEFINED_MODE;
     memcpy(&id, &measure.ext_id, sizeof(id));
     return (CybergearModeState_e)((id >> 22) & 3U);
@@ -556,7 +634,7 @@ CybergearModeState_e GetCybergearModeState(Motor_s * p_motor)
  * @param[in]      dm_measure 电机反馈数据缓存区
  * @return         none
  */
-static void GetDmFdbData(Motor_s * motor, const DmMeasure_s * dm_measure)
+static void GetDmFdbData(Motor_s * motor, const DmMeasure_s * dm_measure, bool seen)
 {
     motor->fdb.pos = dm_measure->pos;
     motor->fdb.vel = dm_measure->vel;
@@ -573,7 +651,7 @@ static void GetDmFdbData(Motor_s * motor, const DmMeasure_s * dm_measure)
         feedback_timeout_ms = GIMBAL_DIRECT_YAW_FEEDBACK_TIMEOUT_MS;
     }
 #endif
-    if (now - dm_measure->last_fdb_time > feedback_timeout_ms) {
+    if (!seen || (uint32_t)(now - dm_measure->last_fdb_time) > feedback_timeout_ms) {
         motor->offline = true;
     } else {
         motor->offline = false;
@@ -586,7 +664,7 @@ static void GetDmFdbData(Motor_s * motor, const DmMeasure_s * dm_measure)
  * @param[in]      lk_measure 电机反馈数据缓存区
  * @return         none
  */
-static void GetLkFdbData(Motor_s * motor, const LkMeasure_s * lk_measure)
+static void GetLkFdbData(Motor_s * motor, const LkMeasure_s * lk_measure, bool seen)
 {
     motor->fdb.pos = uint_to_float(lk_measure->encoder, -M_PI, M_PI, 16);
     motor->fdb.vel = lk_measure->speed * DEGREE_TO_RAD;
@@ -594,7 +672,7 @@ static void GetLkFdbData(Motor_s * motor, const LkMeasure_s * lk_measure)
     motor->fdb.temp = lk_measure->temprature;
 
     uint32_t now = HAL_GetTick();
-    if (now - lk_measure->last_fdb_time > MOTOR_STABLE_RUNNING_TIME) {
+    if (!seen || (uint32_t)(now - lk_measure->last_fdb_time) > MOTOR_STABLE_RUNNING_TIME) {
         motor->offline = true;
     } else {
         motor->offline = false;
@@ -611,46 +689,64 @@ void GetMotorMeasure(Motor_s * p_motor)
     switch (p_motor->type) {
         case DJI_M2006:
         case DJI_M3508: {
-            const DjiMotorMeasure_t * p_dji_motor_measure =
-                GetDjiMotorMeasurePoint(p_motor->can, p_motor->id - 1);
-            GetDjiFdbData(p_motor, p_dji_motor_measure);
+            DjiMotorMeasure_t measure;
+            bool seen = false;
+            if (p_motor->id == 0U ||
+                !ReadDjiMotorMeasure(p_motor->can, (uint8_t)(p_motor->id - 1U), &measure, &seen)) {
+                p_motor->offline = true;
+            } else {
+                GetDjiFdbData(p_motor, &measure, seen);
+            }
         } break;
         case DJI_M6020: {
-            const DjiMotorMeasure_t * p_dji_motor_measure =
-                GetDjiMotorMeasurePoint(p_motor->can, p_motor->id + 3);
-            GetDjiFdbData(p_motor, p_dji_motor_measure);
+            DjiMotorMeasure_t measure;
+            bool seen = false;
+            if (p_motor->id == 0U ||
+                !ReadDjiMotorMeasure(p_motor->can, (uint8_t)(p_motor->id + 3U), &measure, &seen)) {
+                p_motor->offline = true;
+            } else {
+                GetDjiFdbData(p_motor, &measure, seen);
+            }
         } break;
         case CYBERGEAR_MOTOR: {
             CybergearMeasure_s measure;
+            bool seen = false;
             if (p_motor->id > CYBERGEAR_NUM ||
-                !ReadExtMotorMeasure(p_motor->can, p_motor->id, &measure))
+                !ReadExtMotorMeasure(p_motor->can, p_motor->id, &measure, &seen))
                 p_motor->offline = true;
             else
-                GetCybergearFdbData(p_motor, &measure);
+                GetCybergearFdbData(p_motor, &measure, seen);
         } break;
         case DM_4310:
         case DM_4340:
         case DM_8009: {
-            if (p_motor->can == 1) {
-                GetDmFdbData(p_motor, &CAN1_DM_MEASURE[p_motor->id - 1]);
+            DmMeasure_s measure;
+            bool seen = false;
+            if (p_motor->id == 0U ||
+                !ReadDmMotorMeasure(p_motor->can, (uint8_t)(p_motor->id - 1U), &measure, &seen)) {
+                p_motor->offline = true;
             } else {
-                GetDmFdbData(p_motor, &CAN2_DM_MEASURE[p_motor->id - 1]);
+                GetDmFdbData(p_motor, &measure, seen);
             }
         } break;
         case MF_9025: {
-            if (p_motor->can == 1) {
-                GetLkFdbData(p_motor, &CAN1_LK_MEASURE[p_motor->id - 1]);
+            LkMeasure_s measure;
+            bool seen = false;
+            if (p_motor->id == 0U ||
+                !ReadLkMotorMeasure(p_motor->can, (uint8_t)(p_motor->id - 1U), &measure, &seen)) {
+                p_motor->offline = true;
             } else {
-                GetLkFdbData(p_motor, &CAN2_LK_MEASURE[p_motor->id - 1]);
+                GetLkFdbData(p_motor, &measure, seen);
             }
         } break;
         case LINGZU_MOTOR: {
             CybergearMeasure_s measure;
+            bool seen = false;
             if (!ReadExtMotorMeasure(
-                    p_motor->can, p_motor->id, &measure)) {
+                    p_motor->can, p_motor->id, &measure, &seen)) {
                 p_motor->offline = true;
             } else {
-                GetLingzuFdbData(p_motor, &measure);
+                GetLingzuFdbData(p_motor, &measure, seen);
             }
         } break;
         default:

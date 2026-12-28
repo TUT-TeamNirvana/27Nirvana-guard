@@ -8,6 +8,7 @@
 
 #if (GIMBAL_TYPE == GIMBAL_DOUBLE_YAW) && (ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL)
 #include "bsp_log.h"
+#include "IMU.h"
 #endif
 
 #define LINGZU_POSITION_MIN   (-LINGZU_POSITION_LIMIT)
@@ -278,6 +279,9 @@ typedef enum {
 typedef struct {
     uint32_t feedback_count, last_feedback;
     uint16_t angle_raw, velocity_raw;
+#ifdef GIMBAL_ID_RTT
+    uint16_t torque_raw;
+#endif
     uint8_t motor_state, faults;
 } PitchReply;
 static volatile PitchReply replies;
@@ -290,6 +294,12 @@ static float pitch_joint_velocity;
 static float pitch_imu_err;
 static float pitch_rate_cmd;
 static float pitch_torque_ff;
+static LingzuPitchTuneParams_t pitch_tune = {
+    .motion_kp = GIMBAL_PITCH_MOTION_KP,
+    .motion_kd = GIMBAL_PITCH_MOTION_KD,
+    .gravity_cos_nm = GIMBAL_PITCH_GRAVITY_COS_NM,
+    .gravity_sin_nm = GIMBAL_PITCH_GRAVITY_SIN_NM,
+};
 static bool pitch_imu_track;
 static bool pitch_position_seen, board_link_online;
 static bool pitch_observe_only;
@@ -318,6 +328,19 @@ bool LingzuPitchOnline(void)
     __set_PRIMASK(mask);
     return online;
 }
+#ifdef GIMBAL_ID_RTT
+static bool id_motion_ok;
+PitchIdSample LingzuPitchReadId(void)
+{
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    const PitchReply r = replies;
+    __set_PRIMASK(mask);
+    return (PitchIdSample){r.last_feedback, last_motion_queued, r.torque_raw,
+        r.velocity_raw, id_motion_ok && state == RUNNING && home_reached &&
+        r.feedback_count && !r.faults && r.motor_state == RUN_MODE};
+}
+#endif
 bool LingzuPitchMitReady(void)
 {
     return state == RUNNING && home_reached;
@@ -330,6 +353,9 @@ void LingzuPitchReceive(const CAN_HandleTypeDef *bus, uint32_t id, const uint8_t
         ((id >> 24) & 0x1FU) != 2U) return;
     replies.angle_raw = ((uint16_t)data[0] << 8) | data[1];
     replies.velocity_raw = ((uint16_t)data[2] << 8) | data[3];
+#ifdef GIMBAL_ID_RTT
+    replies.torque_raw = ((uint16_t)data[4] << 8) | data[5];
+#endif
     replies.faults = (id >> 16) & 0x3FU;
     replies.motor_state = (id >> 22) & 3U;
     replies.last_feedback = HAL_GetTick();
@@ -343,14 +369,52 @@ static float RelativeToZero(float angle)
 {
     return remainderf(angle - GIMBAL_EL05_PITCH_ZERO_RAD, HOME_TURN_RAD);
 }
-/* Joint-space gravity: CAD model about pitch X, g = -Z. */
-static float PitchGravityTorqueNm(float joint_rad)
+/* 使用同一次 IMU 解算中的欧拉角投影，避免倾斜底盘上的编码器相对角误差。
+ * IMU_ReadAttitude 已检查预热、时效和解算状态，失效时仅撤销重力补偿。 */
+static float PitchGravityTorqueNm(void)
 {
-    if (!isfinite(joint_rad)) return 0.0f;
+    IMUAttitude_t attitude;
+    if (!IMU_ReadAttitude(&attitude)) return 0.0f;
+    const float w = attitude.q[0], x = attitude.q[1];
+    const float y = attitude.q[2], z = attitude.q[3];
+    const float norm2 = w*w + x*x + y*y + z*z;
+    if (!isfinite(norm2) || norm2 < 0.25f || norm2 > 2.25f) return 0.0f;
+
+    /* ZYX 欧拉角恒等式，直接取 sin(Pitch) 与 cos(Pitch)cos(Roll)，Yaw 抵消。 */
+    const float sin_pitch = 2.0f * (w*y - x*z) / norm2;
+    const float cos_pitch_roll = (w*w - x*x - y*y + z*z) / norm2;
     return GIMBAL_PITCH_GRAVITY_SCALE *
-           (GIMBAL_PITCH_GRAVITY_COS_NM * cosf(joint_rad) +
-            GIMBAL_PITCH_GRAVITY_SIN_NM * sinf(joint_rad));
+           (pitch_tune.gravity_cos_nm * cos_pitch_roll +
+            pitch_tune.gravity_sin_nm * sin_pitch);
 }
+
+void LingzuPitchGetTuneParams(LingzuPitchTuneParams_t *out)
+{
+    if (out == NULL) return;
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    *out = pitch_tune;
+    __set_PRIMASK(mask);
+}
+
+#ifdef RM_RTT_TUNING_ONLINE
+void LingzuPitchApplyTuneParams(const LingzuPitchTuneParams_t *in)
+{
+    if (in == NULL) return;
+    if (!isfinite(in->motion_kp) || !isfinite(in->motion_kd) ||
+        !isfinite(in->gravity_cos_nm) || !isfinite(in->gravity_sin_nm))
+        return;
+    if (in->motion_kp < LINGZU_KP_MIN || in->motion_kp > LINGZU_KP_MAX ||
+        in->motion_kd < LINGZU_KD_MIN || in->motion_kd > LINGZU_KD_MAX ||
+        in->gravity_cos_nm < 0.0f || in->gravity_cos_nm > 3.0f ||
+        in->gravity_sin_nm < -2.0f || in->gravity_sin_nm > 2.0f)
+        return;
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    pitch_tune = *in;
+    __set_PRIMASK(mask);
+}
+#endif
 /* Scale outbound joint rate in the soft-limit margin; 0 at/over the stop. */
 static float PitchLimitOutboundScale(float joint_rad, float joint_rate)
 {
@@ -563,7 +627,7 @@ static void RunMotor(const PitchReply *reply, uint32_t now)
     const bool at_lower = joint_position <= GIMBAL_LOWER_LIMIT_PITCH;
     /* Motor-frame gravity FF: joint model mapped by drive direction. */
     const float gravity_tor =
-        (float)motor.direction * PitchGravityTorqueNm(joint_position) +
+        (float)motor.direction * PitchGravityTorqueNm() +
         GIMBAL_PITCH_MOTION_TORQUE_FF;
     if (pitch_imu_track) {
         /* IMU → joint：角速度与惯性力矩前馈共用 IMU_TO_JOINT（抬头=+joint，低头=+IMU）。
@@ -608,7 +672,12 @@ static void RunMotor(const PitchReply *reply, uint32_t now)
         }
     }
     const HAL_StatusTypeDef status = LingzuControl(&motor, torque,
-        next, target_velocity, GIMBAL_PITCH_MOTION_KP, GIMBAL_PITCH_MOTION_KD);
+        next, target_velocity, pitch_tune.motion_kp, pitch_tune.motion_kd);
+#ifdef GIMBAL_ID_RTT
+    id_motion_ok = status == HAL_OK && !at_upper && !at_lower &&
+        (!pitch_imu_track || PitchLimitOutboundScale(joint_position,
+            DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN * pitch_rate_cmd) >= 1.0f);
+#endif
     if (status == HAL_OK) {
         motor.set.pos = next;
         motor.set.vel = target_velocity;
@@ -621,6 +690,9 @@ static void RunMotor(const PitchReply *reply, uint32_t now)
 }
 void LingzuPitchStep(bool online, bool control_allowed, int16_t stick)
 {
+#ifdef GIMBAL_ID_RTT
+    id_motion_ok = false;
+#endif
     const uint32_t mask = __get_PRIMASK();
     __disable_irq();
     const PitchReply reply = replies;

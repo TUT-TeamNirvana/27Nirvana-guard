@@ -10,22 +10,22 @@
  *   符号同号：yaw 左+；pitch 下+上-；pitch vel/acc 与位置同走 SIGN，
  *            Lingzu 再统一 * IMU_TO_JOINT（电机抬头=+）
  *   世界系：小 Yaw IMU；断流 200 ms / mode0·3 清 vel·acc FF
- *   视觉 ADMM 标称 max_yaw_acc=8、max_pitch_acc=6；此处 world_accel_max 略留裕度兜底
+ *   视觉限幅见 DOUBLE_YAW_VISION_*_ACC_MAX，Pitch 默认值用于手动和失联保持
  *
  * j_yaw / j_pitch 直接吃 robot_param 的 YAW/PITCH_ACC_FF_KA：
- *   j_yaw   — GM6020 电压单位/(rad/s²)（非 CAD kg·m²；CAD J_yaw≈0.041）
+ *   j_yaw   — GM6020 电流或电压指令单位/(rad/s²)（非 CAD kg·m²；CAD J_yaw≈0.041）
  *   j_pitch — N·m/(rad/s²)；CAD J_pitch≈0.022，实车 ka 可按 0.5·J 起调
  * yaw/pitch kv 在 ApplyVisionCommand 用 YAW/PITCH_VEL_FF_KV 分别缩放。
  */
 #ifndef DOUBLE_YAW_WORLD_CONFIG
 #if defined(DOUBLE_YAW_SMALL_USE_CURRENT_MODE) && DOUBLE_YAW_SMALL_USE_CURRENT_MODE
-/* GM6020 电流控制模式（0x1FE，±16384 对应 ±3 A）：先按约 0.5x 保守起调，避免无反电动势阻尼引起啸叫。 */
+/* GM6020 电流控制模式（0x1FE，±16384 对应 ±3 A）：离线候选，未实车验证。 */
 #define DOUBLE_YAW_WORLD_CONFIG                         \
     {                                                   \
         .calibrated = true,                             \
-        .angle_kp = 20.0f,                              \
-        .speed_kp = 1800.0f,                            \
-        .speed_ki = 150.0f,                             \
+        .angle_kp = 10.0f,                              \
+        .speed_kp = 4200.0f,                            \
+        .speed_ki = 200.0f,                             \
         .integral_max = 1500.0f,                        \
         .voltage_max = 15000.0f,                        \
         .world_rate_max = 7.5f,                         \
@@ -74,7 +74,7 @@ static const WorldYawConfig double_yaw_world_config = DOUBLE_YAW_WORLD_CONFIG;
 #define DOUBLE_YAW_WORLD_PITCH_CONFIG                   \
     {                                                   \
         .calibrated = true,                             \
-        .angle_kp = 12.0f,                              \
+        .angle_kp = 22.0f,                              \
         .world_rate_max = 6.5f,                         \
         .world_accel_max = 30.0f,                       \
         .imu_min = DOUBLE_YAW_PITCH_IMU_MIN,            \

@@ -456,7 +456,8 @@ void PcUsbTaskStep(void)
         memcpy(solver_q, snapshot.q, sizeof(solver_q));
         CopyVisionGimbalQuaternion(snapshot.q, solver_q);
     }
-    if (!SpVisionEncodeState(&snapshot, tx)) return;
+    uint8_t sp_tx_staging[SP_VISION_TX_BYTES];
+    if (!SpVisionEncodeState(&snapshot, sp_tx_staging)) return;
 
     mask = __get_PRIMASK();
     __disable_irq();
@@ -467,6 +468,7 @@ void PcUsbTaskStep(void)
     } else if (cdc->TxState != 0U) {
         ++g_pc_usb_debug.tx_busy;
     } else {
+        memcpy(tx, sp_tx_staging, sizeof(tx));
         const uint8_t result = CDC_Transmit_FS(tx, SP_VISION_TX_BYTES);
         if (result == USBD_OK) ++g_pc_usb_debug.tx_started;
         else if (result == USBD_BUSY) ++g_pc_usb_debug.tx_busy;

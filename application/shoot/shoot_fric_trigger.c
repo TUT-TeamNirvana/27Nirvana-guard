@@ -478,14 +478,14 @@ void ShootObserver(void)
             SHOOT.feedback.trigger_total_angle = 0.0f;
             SHOOT.feedback.trigger_bullets = 0.0f;
             SHOOT.feedback.trigger_angle =
-                (SHOOT.runtime.ecd_count * ECD_RANGE + SHOOT.trigger_motor.fdb.ecd)
+                (SHOOT.runtime.ecd_count * (ECD_RANGE + 1) + SHOOT.trigger_motor.fdb.ecd)
                 * MOTOR_ECD_TO_ANGLE;
         } else if (SHOOT.runtime.trigger_was_offline) {
             /* 电机掉线重连首帧重新对齐编码器基准，保持累计角度连续不跳变。 */
             SHOOT.runtime.last_ecd = SHOOT.trigger_motor.fdb.ecd;
             SHOOT.runtime.trigger_was_offline = false;
             SHOOT.feedback.trigger_angle =
-                (SHOOT.runtime.ecd_count * ECD_RANGE + SHOOT.trigger_motor.fdb.ecd)
+                (SHOOT.runtime.ecd_count * (ECD_RANGE + 1) + SHOOT.trigger_motor.fdb.ecd)
                 * MOTOR_ECD_TO_ANGLE;
         } else {
             const int32_t ecd_delta =
@@ -500,9 +500,9 @@ void ShootObserver(void)
             }
 
             if (SHOOT.runtime.ecd_count >= FULL_COUNT)
-                SHOOT.runtime.ecd_count = -(FULL_COUNT - 1);
-            else if (SHOOT.runtime.ecd_count <= -FULL_COUNT)
-                SHOOT.runtime.ecd_count = FULL_COUNT - 1;
+                SHOOT.runtime.ecd_count -= 2 * FULL_COUNT;
+            else if (SHOOT.runtime.ecd_count < -FULL_COUNT)
+                SHOOT.runtime.ecd_count += 2 * FULL_COUNT;
 
             SHOOT.runtime.trigger_total_ecd += (int64_t)step_ecd;
             SHOOT.feedback.trigger_total_angle =
@@ -513,7 +513,7 @@ void ShootObserver(void)
                 * SHOOT.config.trigger_external_ratio
                 / (2.0f * SHOOT_PI);
             SHOOT.feedback.trigger_angle =
-                (SHOOT.runtime.ecd_count * ECD_RANGE + SHOOT.trigger_motor.fdb.ecd)
+                (SHOOT.runtime.ecd_count * (ECD_RANGE + 1) + SHOOT.trigger_motor.fdb.ecd)
                 * MOTOR_ECD_TO_ANGLE;
             SHOOT.runtime.last_ecd = SHOOT.trigger_motor.fdb.ecd;
         }
@@ -918,5 +918,27 @@ void ShootSendCmd(void)
                        0);
     }
 }
+
+#ifdef RM_RTT_TUNING_ONLINE
+#include "studio_params.h"
+void TuningApplyShootPids(float fric_kp, float fric_ki, float trig_kp, float trig_ki)
+{
+    if (!isfinite(fric_kp) || !isfinite(fric_ki) ||
+        !isfinite(trig_kp) || !isfinite(trig_ki))
+        return;
+    if (fric_kp < 0.0f || fric_kp > 3000.0f || fric_ki < 0.0f || fric_ki > 20.0f ||
+        trig_kp < 0.0f || trig_kp > 2000.0f || trig_ki < 0.0f || trig_ki > 20.0f)
+        return;
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    SHOOT.fric_pid[0].Kp = fric_kp;
+    SHOOT.fric_pid[0].Ki = fric_ki;
+    SHOOT.fric_pid[1].Kp = fric_kp;
+    SHOOT.fric_pid[1].Ki = fric_ki;
+    SHOOT.trigger_speed_pid.Kp = trig_kp;
+    SHOOT.trigger_speed_pid.Ki = trig_ki;
+    __set_PRIMASK(mask);
+}
+#endif
 
 #endif

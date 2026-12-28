@@ -4,6 +4,16 @@
 #include "motor.h"
 #include "stm32f4xx_hal.h"
 
+#ifdef GIMBAL_ID_RTT
+/* 辨识期间只读，保持原始反馈值，避免混淆力矩指令与实测。 */
+typedef struct {
+    uint32_t rx_ms, tx_ms;
+    uint16_t torque_raw, velocity_raw;
+    bool valid;
+} PitchIdSample;
+PitchIdSample LingzuPitchReadId(void);
+#endif
+
 #define LINGZU_NUM             127U
 #define LINGZU_MASTER_ID       0xFDU
 #define LINGZU_POSITION_LIMIT  12.57f
@@ -56,6 +66,16 @@ void LingzuPitchClearImuTrack(void);
 void LingzuPitchSetObserveOnly(bool enable);
 /* MIT 力矩前馈（N·m），默认重力补偿；视觉加速度前馈叠在这上面。 */
 void LingzuPitchSetTorqueFeedforward(float torque_nm);
+typedef struct {
+    float motion_kp;
+    float motion_kd;
+    float gravity_cos_nm;
+    float gravity_sin_nm;
+} LingzuPitchTuneParams_t;
+void LingzuPitchGetTuneParams(LingzuPitchTuneParams_t *out);
+#ifdef RM_RTT_TUNING_ONLINE
+void LingzuPitchApplyTuneParams(const LingzuPitchTuneParams_t *in);
+#endif
 void LingzuPitchStep(bool online, bool control_allowed, int16_t stick);
 float LingzuPitchJointPosition(void);
 float LingzuPitchMotorPosition(void);

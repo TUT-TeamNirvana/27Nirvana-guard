@@ -16,10 +16,6 @@
  * MIT then tracks rate; encoder is only the drive inner loop. */
 #define WORLD_PITCH_REFERENCE_MAX_AGE_MS 30U
 #define WORLD_PITCH_RECOVERY_FRAMES 3U
-/* 松杆 hold 时 IMU 噪声 ~数 mrad；小于此值不进 P，避免 rcmd 空抖。 */
-#ifndef WORLD_PITCH_ERROR_DEADBAND_RAD
-#define WORLD_PITCH_ERROR_DEADBAND_RAD 0.008f
-#endif
 /* 视觉偶发超大 pitch_acc（日志见 20 rad/s²）时限制力矩前馈，避免顶满 EL05。 */
 #ifndef WORLD_PITCH_TORQUE_FF_MAX_NM
 #define WORLD_PITCH_TORQUE_FF_MAX_NM 1.5f
@@ -42,6 +38,7 @@ typedef struct {
     float angle, rate, accel; /* MPC command */
     float imu_pitch, imu_pitch_rate;
     bool command_valid, feedback_valid;
+    bool vision; /* 视觉有效跟踪时保留小角度修正，手动和保持仍用原死区。 */
 } WorldPitchInput;
 
 typedef enum {

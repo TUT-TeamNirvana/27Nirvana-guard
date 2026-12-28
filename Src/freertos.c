@@ -221,8 +221,13 @@ void MX_FREERTOS_Init(void) {
 #endif
 
 #if (GIMBAL_TYPE != GIMBAL_NONE)
-    // 云台：与 INS 同为 Realtime（HERO/RoboRTS 惯例）
+    // 云台：与 INS 同为 Realtime（HERO/RoboRTS 惯例）；
+    // 独立 SmallYaw SIL 整定目标会在云台任务内运行 rm_tuning_poll()，需预留编码栈空间。
+#ifdef RM_RTT_TUNING_SMALL_YAW
+    osThreadDef(gimbalTask, gimbal_task, osPriorityRealtime, 0, 1536);
+#else
     osThreadDef(gimbalTask, gimbal_task, osPriorityRealtime, 0, 512);
+#endif
     gimbalTaskHandle = osThreadCreate(osThread(gimbalTask), NULL);
 #endif
 
