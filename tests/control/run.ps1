@@ -33,10 +33,21 @@ $upperExe = Join-Path $outputDir 'upper-reconnect.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Upper reconnect harness compile failed' }
 & $upperExe
 if ($LASTEXITCODE -ne 0) { throw 'Upper reconnect tests failed' }
+foreach ($pc in 0,1) {
+    $gravityExe = Join-Path $outputDir "pitch-gravity-$pc.exe"
+    & $Compiler -std=c11 -O2 -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
+        -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 "-DPC_LINK_ENABLE=$pc" @includes `
+        (Join-Path $PSScriptRoot 'test_pitch_imu_gravity.c') `
+        (Join-Path $projectRoot 'application/IMU/imu_heading.c') -lm -o $gravityExe
+    if ($LASTEXITCODE -ne 0) { throw 'Pitch IMU gravity compile failed' }
+    & $gravityExe
+    if ($LASTEXITCODE -ne 0) { throw 'Pitch IMU gravity tests failed' }
+}
 $pitchExe = Join-Path $outputDir 'pitch-reconnect.exe'
 & $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
     -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 -DPC_LINK_ENABLE=0 @includes `
-    (Join-Path $PSScriptRoot 'test_pitch_reconnect.c') -lm -o $pitchExe
+    (Join-Path $PSScriptRoot 'test_pitch_reconnect.c') `
+    (Join-Path $projectRoot 'application/IMU/imu_heading.c') -lm -o $pitchExe
 if ($LASTEXITCODE -ne 0) { throw 'Pitch reconnect harness compile failed' }
 & $pitchExe
 if ($LASTEXITCODE -ne 0) { throw 'Pitch reconnect tests failed' }
@@ -78,6 +89,16 @@ $attitudeExe = Join-Path $outputDir 'imu-attitude.exe'
 if ($LASTEXITCODE -ne 0) { throw 'IMU attitude compile failed' }
 & $attitudeExe
 if ($LASTEXITCODE -ne 0) { throw 'IMU attitude tests failed' }
+$responseExe = Join-Path $outputDir 'vision-response.exe'
+& $Compiler -std=c11 -O2 -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
+    -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 @includes `
+    (Join-Path $PSScriptRoot 'test_vision_response.c') `
+    (Join-Path $projectRoot 'application/gimbal/world_yaw.c') `
+    (Join-Path $projectRoot 'application/gimbal/world_pitch.c') `
+    (Join-Path $projectRoot 'components/controller/pid.c') -lm -o $responseExe
+if ($LASTEXITCODE -ne 0) { throw 'Vision response compile failed' }
+& $responseExe
+if ($LASTEXITCODE -ne 0) { throw 'Vision response tests failed' }
 $visionExe = Join-Path $outputDir 'vision-world.exe'
 & $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
     -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 @includes `
@@ -96,7 +117,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Peer feedback gate tests failed' }
 $pitchMitExe = Join-Path $outputDir 'pitch-mit-lead.exe'
 & $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
     -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 -DPC_LINK_ENABLE=0 @includes `
-    (Join-Path $PSScriptRoot 'test_pitch_mit_lead.c') -lm -o $pitchMitExe
+    (Join-Path $PSScriptRoot 'test_pitch_mit_lead.c') `
+    (Join-Path $projectRoot 'application/IMU/imu_heading.c') -lm -o $pitchMitExe
 if ($LASTEXITCODE -ne 0) { throw 'Pitch MIT lead harness compile failed' }
 & $pitchMitExe
 if ($LASTEXITCODE -ne 0) { throw 'Pitch MIT lead tests failed' }
